@@ -161,7 +161,7 @@ export async function initializeAuthSafe(): Promise<Auth> {
 
   // Create the initialization promise and store it to prevent concurrent attempts
   authInitPromise = (async () => {
-    const maxRetries = 3;
+    const maxRetries = 5; // Increased from 3 to handle slower native initialization
     let lastError: Error | null = null;
 
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -177,6 +177,17 @@ export async function initializeAuthSafe(): Promise<Auth> {
           console.log(
             `[firebase] Initializing Auth for native (attempt ${attempt}/${maxRetries}) with AsyncStorage persistence...`
           );
+          
+          // Validate AsyncStorage is accessible before using it
+          try {
+            // Test AsyncStorage to ensure native bridge is ready
+            await AsyncStorage.getItem('__init_test__');
+            console.log('[firebase] AsyncStorage is ready');
+          } catch (storageErr) {
+            console.warn('[firebase] AsyncStorage not ready yet:', storageErr);
+            throw new Error(`AsyncStorage bridge not initialized: ${storageErr}`);
+          }
+          
           authInstance = initializeAuth(getFirebaseApp(), {
             persistence: getReactNativePersistence(AsyncStorage),
           });
@@ -193,7 +204,8 @@ export async function initializeAuthSafe(): Promise<Auth> {
 
         // If it's not the last attempt, wait a bit and retry
         if (attempt < maxRetries) {
-          const backoffMs = 100 * Math.pow(2, attempt - 1); // 100ms, 200ms, 400ms
+          // Exponential backoff with longer max delay for native modules
+          const backoffMs = 100 * Math.pow(2, attempt - 1); // 100ms, 200ms, 400ms, 800ms, 1600ms
           console.log(`[firebase] Retrying in ${backoffMs}ms...`);
           await new Promise(r => setTimeout(r, backoffMs));
           continue;
