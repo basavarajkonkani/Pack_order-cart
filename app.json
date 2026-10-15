@@ -2,7 +2,7 @@
   "expo": {
     "name": "Pacmonk",
     "slug": "pacmonk",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "pacmonk",
@@ -23,7 +23,7 @@
     },
     "android": {
       "package": "com.pacmonk.app",
-      "versionCode": 9,
+      "versionCode": 10,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#F3FAF5"
@@ -46,7 +46,6 @@
       ],
       "expo-font",
       "expo-web-browser",
-      "@react-native-async-storage/async-storage",
       [
         "expo-build-properties",
         {
