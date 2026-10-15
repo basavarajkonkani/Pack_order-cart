@@ -4,6 +4,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { StartupErrorScreen } from '@/components/StartupErrorScreen';
 import {
   Inter_400Regular,
   Inter_500Medium,
@@ -14,14 +15,19 @@ import {
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { CartProvider } from '@/context/CartContext';
-import { AuthProvider } from '@/context/AuthContext';
+import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { useColors } from '@/hooks/useColors';
-import { initCrashlytics } from '@/lib/crashlytics';
+import {
+  initializeErrorReporting,
+  recordStartupError,
+  hasStartupErrors,
+} from '@/lib/startupErrorReporter';
 
 SplashScreen.preventAutoHideAsync();
 
-// Initialize Crashlytics
-initCrashlytics();
+// Initialize global error reporting as early as possible
+// This must be called before any other code that might throw
+initializeErrorReporting();
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -65,6 +71,37 @@ function RootLayoutNav() {
   );
 }
 
+/**
+ * Wrapper that ensures auth is initialized before rendering navigation.
+ * This prevents race conditions where RootLayoutNav renders before
+ * auth state is ready, causing crashes in release builds.
+ * 
+ * If auth initialization fails, show an error screen instead.
+ */
+function RootLayoutWithAuth() {
+  const { loading, initError } = useAuth();
+
+  // If auth initialization encountered an error, show the error screen
+  if (initError) {
+    return (
+      <StartupErrorScreen
+        title="Initialization Failed"
+        subtitle={`Failed to initialize authentication: ${initError.message || 'Unknown error'}. Please restart the app.`}
+        showDetails={__DEV__}
+      />
+    );
+  }
+
+  // Don't render the router/navigation until auth has completed initialization
+  // (either succeeded or failed). This ensures onAuthStateChanged has fired
+  // and loading is false.
+  if (loading) {
+    return null;
+  }
+
+  return <RootLayoutNav />;
+}
+
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts({
     Inter_400Regular,
@@ -74,12 +111,49 @@ export default function RootLayout() {
   });
 
   useEffect(() => {
+    // Record any font loading errors
+    if (fontError) {
+      recordStartupError(
+        fontError.message || 'Font loading failed',
+        'error',
+        'Font initialization',
+        fontError.stack
+      );
+    }
+
+    // Hide splash screen when fonts finish loading (or if there's an error)
     if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync();
+      SplashScreen.hideAsync().catch((err) => {
+        console.warn('[splash] hideAsync failed:', err);
+        recordStartupError(
+          err instanceof Error ? err.message : 'Unknown error',
+          'error',
+          'Splash screen hide',
+          err instanceof Error ? err.stack : undefined
+        );
+      });
     }
   }, [fontsLoaded, fontError]);
 
-  if (!fontsLoaded && !fontError) return null;
+  // If fonts failed to load, show error screen
+  if (fontError) {
+    return (
+      <SafeAreaProvider>
+        <ErrorBoundary>
+          <StartupErrorScreen
+            title="Font Loading Failed"
+            subtitle="Failed to load app fonts. Please restart the app."
+            showDetails={__DEV__}
+          />
+        </ErrorBoundary>
+      </SafeAreaProvider>
+    );
+  }
+
+  // Don't render anything until fonts are loaded
+  if (!fontsLoaded) {
+    return null;
+  }
 
   return (
     <SafeAreaProvider>
@@ -89,7 +163,7 @@ export default function RootLayout() {
             <KeyboardProvider>
               <AuthProvider>
                 <CartProvider>
-                  <RootLayoutNav />
+                  <RootLayoutWithAuth />
                 </CartProvider>
               </AuthProvider>
             </KeyboardProvider>

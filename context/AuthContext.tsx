@@ -5,7 +5,8 @@ import {
   signInAnonymously,
 } from 'firebase/auth';
 import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, db } from '@/lib/firebase';
+import { initializeAuthSafe, getDb } from '@/lib/firebase';
+import { recordStartupError } from '@/lib/startupErrorReporter';
 import {
   confirmOtp,
   isPhoneAuthAvailable,
@@ -60,6 +61,11 @@ interface AuthContextType {
   user: User | null;
   profile: UserProfile | null;
   loading: boolean;
+  /**
+   * If an error occurred during auth initialization, it's stored here.
+   * The app should show an error screen instead of continuing if initError is set.
+   */
+  initError: Error | null;
   isAdmin: boolean;
   /** True while the buyer is still on an anonymous (guest) session. */
   isGuest: boolean;
@@ -92,25 +98,87 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [initError, setInitError] = useState<Error | null>(null);
 
+  // Initialize Firebase Auth on first mount
+  // This must happen in useEffect to ensure it runs after component mounts
   useEffect(() => {
-    const unsubscribeAuth = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
-        // No session yet — sign in anonymously so every device has a stable,
-        // real Firebase UID we can attach orders/profile data to.
-        try {
-          await signInAnonymously(auth);
-        } catch (err) {
-          console.warn('[auth] Anonymous sign-in failed:', err);
+    let isMounted = true;
+
+    (async () => {
+      try {
+        console.log('[AuthContext] Starting Firebase Auth initialization...');
+        
+        // Await Firebase Auth initialization (may throw if AsyncStorage not ready, etc.)
+        const authInstance = await initializeAuthSafe();
+
+        if (!isMounted) {
+          console.log('[AuthContext] Component unmounted during auth init, skipping setup');
+          return;
+        }
+
+        console.log('[AuthContext] Firebase Auth instance obtained successfully');
+
+        // Set up the auth state listener
+        const unsubscribeAuth = onAuthStateChanged(authInstance, async (firebaseUser) => {
+          if (!isMounted) {
+            console.log('[AuthContext] Auth state changed but component unmounted');
+            return;
+          }
+
+          console.log('[AuthContext] Auth state changed:', firebaseUser?.uid ? 'User logged in' : 'No user');
+
+          if (!firebaseUser) {
+            // No session yet — sign in anonymously so every device has a stable,
+            // real Firebase UID we can attach orders/profile data to.
+            try {
+              console.log('[AuthContext] Initiating anonymous sign-in...');
+              await signInAnonymously(authInstance);
+              console.log('[AuthContext] Anonymous sign-in successful, awaiting auth state callback...');
+              // Note: the onAuthStateChanged callback will fire again automatically
+              // after anonymous sign-in completes, with the new user. We don't set
+              // anything here; the next callback iteration will handle it.
+            } catch (err) {
+              console.error('[auth] Anonymous sign-in failed:', err);
+              recordStartupError(
+                err instanceof Error ? err.message : 'Unknown error',
+                'firebase',
+                'Anonymous sign-in'
+              );
+              // Don't set initError here; anonymous sign-in failure isn't fatal yet
+              // (may recover on next attempt)
+              if (isMounted) setLoading(false);
+            }
+            return;
+          }
+
+          if (isMounted) {
+            console.log('[AuthContext] Setting authenticated user:', firebaseUser.uid);
+            setUser(firebaseUser);
+          }
+        });
+
+        return () => {
+          unsubscribeAuth();
+        };
+      } catch (err) {
+        // Firebase Auth initialization failed
+        const error = err instanceof Error ? err : new Error(String(err));
+
+        console.error('[auth] Firebase Auth initialization failed:', error);
+        recordStartupError(error.message, 'firebase', 'Auth initialization', error.stack);
+
+        if (isMounted) {
+          console.error('[AuthContext] Setting initError and stopping loader');
+          setInitError(error);
           setLoading(false);
         }
-        return;
       }
+    })();
 
-      setUser(firebaseUser);
-    });
-
-    return unsubscribeAuth;
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   // Live-sync the customer profile (addresses, wishlist, GST, etc.) from
@@ -122,30 +190,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    const userRef = doc(db, USERS_COLLECTION, user.uid);
+    let isMounted = true;
+    const userRef = doc(getDb(), USERS_COLLECTION, user.uid);
 
     (async () => {
-      const snap = await getDoc(userRef);
-      if (!snap.exists()) {
-        const newProfile: UserProfile = { role: 'customer' };
-        await setDoc(userRef, { ...newProfile, createdAt: serverTimestamp() });
+      try {
+        const snap = await getDoc(userRef);
+        if (!snap.exists() && isMounted) {
+          const newProfile: UserProfile = { role: 'customer' };
+          await setDoc(userRef, { ...newProfile, createdAt: serverTimestamp() });
+        }
+      } catch (err) {
+        console.error('[auth] Failed to initialize profile:', err);
+        recordStartupError(
+          err instanceof Error ? err.message : 'Unknown error',
+          'firebase',
+          'Profile initialization'
+        );
       }
     })();
 
     const unsubscribeProfile = onSnapshot(userRef, (snap) => {
-      if (snap.exists()) setProfile(snap.data() as UserProfile);
-      setLoading(false);
+      if (isMounted) {
+        if (snap.exists()) setProfile(snap.data() as UserProfile);
+        setLoading(false);
+      }
     }, (err) => {
-      console.warn('[auth] Failed to sync profile from Firestore:', err);
-      setLoading(false);
+      console.error('[auth] Failed to sync profile from Firestore:', err);
+      recordStartupError(
+        err instanceof Error ? err.message : 'Unknown error',
+        'firebase',
+        'Profile sync'
+      );
+      if (isMounted) setLoading(false);
     });
 
-    return unsubscribeProfile;
+    return () => {
+      isMounted = false;
+      unsubscribeProfile();
+    };
   }, [user]);
 
   const updateProfile = async (updates: Partial<Omit<UserProfile, 'role'>>) => {
     if (!user) return;
-    const userRef = doc(db, USERS_COLLECTION, user.uid);
+    const userRef = doc(getDb(), USERS_COLLECTION, user.uid);
     await setDoc(userRef, updates, { merge: true });
     setProfile((prev) => (prev ? { ...prev, ...updates } : prev));
   };
@@ -169,7 +257,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       console.log('[AuthContext] confirmOtp succeeded, preservedGuestData:', result.preservedGuestData);
     } catch (err) {
       console.error('[AuthContext] confirmOtp failed:', err);
-      // Don't reset here - let the error propagate and handle cleanup in the UI
+      recordStartupError(
+        err instanceof Error ? err.message : 'Unknown error',
+        'firebase',
+        'Phone OTP verification'
+      );
       throw err;
     }
 
@@ -180,38 +272,50 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // Write against auth.currentUser rather than the `user` state value: on the
     // fallback path confirmOtp swapped the account, and the onAuthStateChanged
     // listener has not re-rendered us yet, so `user` still holds the old UID.
-    const active = auth.currentUser;
-    console.log('[AuthContext] Current user after confirmOtp:', active?.uid);
-    
-    if (active) {
-      const userRef = doc(db, USERS_COLLECTION, active.uid);
-      const snap = await getDoc(userRef);
-      if (snap.exists()) {
-        // Only the phone number. `role` is deliberately left alone: when a phone
-        // sign-in lands on an account that is already an admin, writing
-        // role: 'customer' would demote it, and firestore.rules permits that
-        // write through the isAdmin() branch rather than blocking it. `createdAt`
-        // is left alone too so the original signup date survives re-verification.
-        await setDoc(userRef, { phone: tenDigitNumber }, { merge: true });
-        console.log('[AuthContext] Phone number saved to existing profile');
-      } else {
-        await setDoc(userRef, {
-          phone: tenDigitNumber,
-          role: 'customer',
-          createdAt: serverTimestamp(),
-        });
-        console.log('[AuthContext] New profile created with phone number');
-      }
-
-      // Register for push notifications after successful phone verification
-      try {
-        const permissionResult = await registerForPushNotifications();
-        if (permissionResult.granted) {
-          await saveFCMToken();
+    try {
+      const { getAuthInstanceSync } = await import('@/lib/firebase');
+      const authInstance = getAuthInstanceSync();
+      const active = authInstance.currentUser;
+      console.log('[AuthContext] Current user after confirmOtp:', active?.uid);
+      
+      if (active) {
+        const userRef = doc(getDb(), USERS_COLLECTION, active.uid);
+        const snap = await getDoc(userRef);
+        if (snap.exists()) {
+          // Only the phone number. `role` is deliberately left alone: when a phone
+          // sign-in lands on an account that is already an admin, writing
+          // role: 'customer' would demote it, and firestore.rules permits that
+          // write through the isAdmin() branch rather than blocking it. `createdAt`
+          // is left alone too so the original signup date survives re-verification.
+          await setDoc(userRef, { phone: tenDigitNumber }, { merge: true });
+          console.log('[AuthContext] Phone number saved to existing profile');
+        } else {
+          await setDoc(userRef, {
+            phone: tenDigitNumber,
+            role: 'customer',
+            createdAt: serverTimestamp(),
+          });
+          console.log('[AuthContext] New profile created with phone number');
         }
-      } catch (err) {
-        console.warn('[auth] Failed to setup push notifications:', err);
+
+        // Register for push notifications after successful phone verification
+        try {
+          const permissionResult = await registerForPushNotifications();
+          if (permissionResult.granted) {
+            await saveFCMToken();
+          }
+        } catch (err) {
+          console.warn('[auth] Failed to setup push notifications:', err);
+        }
       }
+    } catch (err) {
+      console.error('[AuthContext] Failed to save phone number to profile:', err);
+      recordStartupError(
+        err instanceof Error ? err.message : 'Unknown error',
+        'firebase',
+        'Phone profile save'
+      );
+      // Don't rethrow; the verification succeeded, just the profile save failed
     }
 
     console.log('[AuthContext] verifyPhoneOtp completed successfully');
@@ -220,7 +324,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const saveAddresses = async (addresses: Address[]) => {
     if (!user) return;
-    const userRef = doc(db, USERS_COLLECTION, user.uid);
+    const userRef = doc(getDb(), USERS_COLLECTION, user.uid);
     await setDoc(userRef, { addresses }, { merge: true });
     setProfile((prev) => (prev ? { ...prev, addresses } : prev));
   };
@@ -270,6 +374,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         profile,
         loading,
+        initError,
         isAdmin: profile?.role === 'admin',
         isGuest: user?.isAnonymous ?? true,
         phoneAuthAvailable: isPhoneAuthAvailable(),
