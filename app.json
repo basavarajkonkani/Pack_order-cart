@@ -2,7 +2,7 @@
   "expo": {
     "name": "Pacmonk",
     "slug": "pacmonk",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "pacmonk",
@@ -23,7 +23,7 @@
     },
     "android": {
       "package": "com.pacmonk.app",
-      "versionCode": 11,
+      "versionCode": 12,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#F3FAF5"
