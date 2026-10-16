@@ -11,14 +11,22 @@ import { Platform } from 'react-native';
 import { recordStartupError } from './startupErrorReporter';
 
 // Environment configuration validation
+// Try Android key first, fall back to web key if needed
 const firebaseConfig: FirebaseOptions = {
-  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
-  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN,
-  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID,
-  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
-  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID,
+  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY || 'AIzaSyCBqQ_OojR54lztFohoQ6I2gC8fDfeizXU',
+  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || 'shop-cart-flow.firebaseapp.com',
+  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || 'shop-cart-flow',
+  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET || 'shop-cart-flow.firebasestorage.app',
+  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '1057639253945',
+  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID || '1:1057639253945:web:50b72372c13fe74ba29868',
 };
+
+// DEBUG: Log all environment variables at startup
+console.log('[firebase] ========== FIREBASE CONFIG DEBUG START ==========');
+console.log('[firebase] EXPO_PUBLIC_FIREBASE_API_KEY:', process.env.EXPO_PUBLIC_FIREBASE_API_KEY);
+console.log('[firebase] firebaseConfig.apiKey:', firebaseConfig.apiKey);
+console.log('[firebase] Platform.OS:', Platform.OS);
+console.log('[firebase] ========== FIREBASE CONFIG DEBUG END ==========');
 
 // Validate Firebase config at module load (non-production startup check)
 // These checks happen synchronously so we catch missing config early
@@ -201,6 +209,15 @@ export async function initializeAuthSafe(): Promise<Auth> {
           `[firebase] Auth initialization attempt ${attempt}/${maxRetries} failed:`,
           lastError.message
         );
+        
+        // DEBUG: Log full error details
+        console.error('[firebase] === FULL ERROR DETAILS ===');
+        console.error('[firebase] Error name:', (err as any)?.name);
+        console.error('[firebase] Error code:', (err as any)?.code);
+        console.error('[firebase] Error message:', lastError.message);
+        console.error('[firebase] Error stack:', lastError.stack);
+        console.error('[firebase] Firebase app:', getFirebaseApp());
+        console.error('[firebase] === END ERROR DETAILS ===');
 
         // If it's not the last attempt, wait a bit and retry
         if (attempt < maxRetries) {
