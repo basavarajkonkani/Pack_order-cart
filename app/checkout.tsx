@@ -14,7 +14,7 @@ import { Feather } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCart } from '@/context/CartContext';
-import { useAuth } from '@/context/AuthContext';
+import { useAuth, formatAddress } from '@/context/AuthContext';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import * as Haptics from 'expo-haptics';
 import { fetchBusinessSettings } from '@/lib/businessSettings';
@@ -32,7 +32,7 @@ export default function CheckoutScreen() {
   const insets = useSafeAreaInsets();
   const { phone } = useLocalSearchParams<{ phone?: string }>();
   const { cart, cartTotal, placeOrder } = useCart();
-  const { profile, defaultAddress } = useAuth();
+  const { profile, defaultAddress, isGuest, loading: authLoading } = useAuth();
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
@@ -51,17 +51,37 @@ export default function CheckoutScreen() {
   }, []);
 
   // Checkout requires a verified mobile number first.
+  // Skip the OTP redirect if the user is already authenticated (not anonymous)
+  // or has a verified phone number saved on their Firestore profile.
+  // Guard: skip while auth/profile is loading — profile?.phone is null during
+  // loading even for verified users, which would incorrectly send them back to
+  // verify-mobile after reopening the app.
   useEffect(() => {
-    if (!phone) {
+    if (authLoading) return;
+    const alreadyVerified = !isGuest || !!profile?.phone;
+    if (!phone && !alreadyVerified) {
       router.replace('/verify-mobile');
     }
-  }, [phone]);
+  }, [phone, isGuest, profile?.phone, authLoading]);
+
+  // Use the phone from the URL param (set by verify-mobile) or fall back to
+  // the verified phone saved on the user's Firestore profile.
+  const effectivePhone = phone || profile?.phone || '';
 
   // Prefill name and GST details from saved profile if available.
   useEffect(() => {
     if (profile?.name) setName(profile.name);
     if (profile?.gstNumber) setGstNumber(profile.gstNumber);
   }, [profile?.name, profile?.gstNumber]);
+
+  // Prefill the delivery address from the user's default saved address so the
+  // complete structured address is shown at checkout. The field stays editable
+  // so the buyer can still override it for this order.
+  useEffect(() => {
+    if (!address && defaultAddress) {
+      setAddress(formatAddress(defaultAddress));
+    }
+  }, [defaultAddress]);
 
   const { addAddress, updateProfile } = useAuth();
 
@@ -77,24 +97,44 @@ export default function CheckoutScreen() {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
 
-    // Persist buyer-entered details back to their profile so future checkouts
-    // (and the Saved Addresses / GST Details screens) reflect real data.
-    if (name.trim() && name !== profile?.name) {
-      await updateProfile({ name: name.trim() });
-    }
-    if (!defaultAddress && address) {
-      const [line1 = '', rest = ''] = address.split('\n');
-      const [cityState = '', pincode = ''] = rest.split('–').map((s) => s.trim());
-      const [city = '', state = ''] = cityState.split(',').map((s) => s.trim());
-      await addAddress({ label: 'Delivery', line1, city, state, pincode });
-    }
-    if (gstNumber && gstNumber !== profile?.gstNumber) {
-      await updateProfile({ gstNumber });
-    }
+    try {
+      // Persist buyer-entered details back to their profile so future checkouts
+      // (and the Saved Addresses / GST Details screens) reflect real data.
+      if (name.trim() && name !== profile?.name) {
+        await updateProfile({ name: name.trim() });
+      }
+      if (!defaultAddress && address) {
+        const [streetPart = '', rest = ''] = address.split('\n');
+        const [cityState = '', pincode = ''] = rest.split('–').map((s) => s.trim());
+        const [city = '', state = ''] = cityState.split(',').map((s) => s.trim());
+        // Best-effort auto-save: the typed street line becomes Street Address 1.
+        // The buyer can complete the remaining structured fields from Saved Addresses.
+        await addAddress({
+          label: 'Delivery',
+          buildingNumber: '',
+          streetAddress1: streetPart.trim(),
+          streetAddress2: '',
+          area: '',
+          city,
+          state,
+          pincode,
+        });
+      }
+      if (gstNumber && gstNumber !== profile?.gstNumber) {
+        await updateProfile({ gstNumber });
+      }
 
-    const order = await placeOrder(address, gstNumber, payment);
-    setLoading(false);
-    router.replace({ pathname: '/order-success', params: { orderId: order.orderId, orderKey: order.id } });
+      const order = await placeOrder(address, gstNumber, payment);
+      setLoading(false);
+      router.replace({ pathname: '/order-success', params: { orderId: order.orderId, orderKey: order.id } });
+    } catch (err: any) {
+      console.error('[checkout] Failed to place order:', err);
+      setLoading(false);
+      if (Platform.OS !== 'web') {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      }
+      alert('Failed to place order: ' + (err?.message || 'Please try again'));
+    }
   };
 
   return (
@@ -121,11 +161,11 @@ export default function CheckoutScreen() {
         keyboardShouldPersistTaps="handled"
       >
         {/* Verified Mobile */}
-        {phone && (
+        {effectivePhone && (
           <View style={[styles.verifiedRow, { backgroundColor: colors.success + '14', borderRadius: colors.radius }]}>
             <Feather name="check-circle" size={16} color={colors.success} />
             <Text style={[styles.verifiedText, { color: colors.success }]}>
-              Mobile verified: +91 {phone}
+              Mobile verified: +91 {effectivePhone}
             </Text>
           </View>
         )}

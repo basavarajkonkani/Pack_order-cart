@@ -24,6 +24,46 @@ export interface ProductColor {
   available: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Per-product delivery + printing configuration (Admin Portal writes these;
+// Buyer App reads them to render the "Delivery Information" section).
+// Both are optional so legacy product docs keep working — the Buyer App
+// falls back to the old hardcoded behaviour when they are absent.
+// ---------------------------------------------------------------------------
+
+export type DeliveryDurationUnit = 'minutes' | 'hours' | 'days';
+
+export type DeliveryOption =
+  | 'within_60_minutes'
+  | 'within_24_hours'
+  | 'within_7_days'
+  | 'within_15_days'
+  | 'within_20_days'
+  | 'custom';
+
+export interface CustomDeliveryDuration {
+  value: number;
+  unit: DeliveryDurationUnit;
+}
+
+export interface DeliveryInformation {
+  /** Master toggle. When false the Buyer App hides the delivery line entirely. */
+  enabled: boolean;
+  option: DeliveryOption;
+  /** Customer-facing delivery message, used especially for the "custom" option. */
+  description?: string;
+  /** Present only when option === 'custom'. */
+  customDuration?: CustomDeliveryDuration;
+}
+
+export type PrintingType = 'plain_pouches' | 'custom_printed' | 'other';
+
+export interface PrintingDescription {
+  type: PrintingType;
+  /** Custom description shown in the Buyer App when type === 'other'. */
+  customText?: string;
+}
+
 export interface Product {
   id: string;
   name: string;
@@ -48,6 +88,10 @@ export interface Product {
   visible?: boolean;
   discountPercent?: number;
   sortOrder?: number;
+  /** Admin-configured delivery information shown in the Buyer App. */
+  delivery?: DeliveryInformation;
+  /** Admin-configured printing/product description shown in the Buyer App. */
+  printing?: PrintingDescription;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -141,11 +185,20 @@ export interface Order {
 export interface Address {
   id: string;
   label: string;
-  line1: string;
+  /** House / Flat / Building Number (required). */
+  buildingNumber: string;
+  /** Street Address 1 (required). */
+  streetAddress1: string;
+  /** Street Address 2 (optional). */
+  streetAddress2?: string;
+  /** Area / Locality (required). */
+  area: string;
   city: string;
   state: string;
   pincode: string;
   isDefault: boolean;
+  /** Legacy single-line street field for addresses saved before the structured form. */
+  line1?: string;
 }
 
 export interface UserProfile {

@@ -15,6 +15,7 @@ import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { useAuth } from '@/context/AuthContext';
+import { isValidGst } from '@/lib/validations';
 
 const GST_BENEFITS = [
   { icon: 'percent', text: 'Claim 18% input tax credit on packaging materials' },
@@ -34,6 +35,7 @@ export default function GstDetailsScreen() {
   const [companyName, setCompanyName] = useState(profile?.company ?? '');
   const [address, setAddress] = useState(profile?.registeredAddress ?? '');
   const [editing, setEditing] = useState(false);
+  const [errors, setErrors] = useState<{ gstNumber?: string }>({});
 
   // Keep local fields in sync once the profile loads from Firestore.
   useEffect(() => {
@@ -45,7 +47,14 @@ export default function GstDetailsScreen() {
   const saved = !!profile?.gstNumber;
 
   const handleSave = async () => {
-    await updateProfile({ gstNumber, company: companyName, registeredAddress: address });
+    // GST is optional, but if provided it must be a valid 15-char GSTIN.
+    if (!isValidGst(gstNumber)) {
+      setErrors({ gstNumber: 'Enter a valid 15-character GST number' });
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      return;
+    }
+    setErrors({});
+    await updateProfile({ gstNumber: gstNumber.trim(), company: companyName, registeredAddress: address });
     if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     setEditing(false);
   };
@@ -78,15 +87,15 @@ export default function GstDetailsScreen() {
         <View style={[styles.formCard, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: colors.radius }]}>
           <Text style={[styles.formTitle, { color: colors.foreground }]}>Registered Details</Text>
           {[
-            { label: 'GST Number', value: gstNumber, setter: setGstNumber, placeholder: '29ABCDE01234F1Z5', caps: true as const },
-            { label: 'Company Name', value: companyName, setter: setCompanyName, placeholder: 'Your Business Pvt Ltd', caps: false as const },
-            { label: 'Registered Address', value: address, setter: setAddress, placeholder: 'Full registered address', caps: false as const },
+            { label: 'GST Number', value: gstNumber, setter: (v: string) => { setGstNumber(v); setErrors({}); }, placeholder: '29ABCDE01234F1Z5', caps: true as const, error: errors.gstNumber },
+            { label: 'Company Name', value: companyName, setter: setCompanyName, placeholder: 'Your Business Pvt Ltd', caps: false as const, error: undefined },
+            { label: 'Registered Address', value: address, setter: setAddress, placeholder: 'Full registered address', caps: false as const, error: undefined },
           ].map((field) => (
             <View key={field.label} style={styles.fieldGroup}>
               <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>{field.label}</Text>
               {editing ? (
                 <TextInput
-                  style={[styles.fieldInput, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background }]}
+                  style={[styles.fieldInput, { color: colors.foreground, borderColor: field.error ? colors.destructive : colors.border, backgroundColor: colors.background, borderWidth: field.error ? 1.5 : 1 }]}
                   value={field.value}
                   onChangeText={field.setter}
                   placeholder={field.placeholder}
@@ -96,6 +105,7 @@ export default function GstDetailsScreen() {
               ) : (
                 <Text style={[styles.fieldValue, { color: colors.foreground }]}>{field.value || '–'}</Text>
               )}
+              {field.error ? <Text style={[styles.fieldError, { color: colors.destructive }]}>{field.error}</Text> : null}
             </View>
           ))}
           {saved && !editing && (
@@ -134,6 +144,7 @@ const styles = StyleSheet.create({
   fieldGroup: { gap: 6 },
   fieldLabel: { fontSize: 12, fontFamily: 'Inter_500Medium' },
   fieldInput: { borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 14, fontFamily: 'Inter_400Regular' },
+  fieldError: { fontSize: 12, fontFamily: 'Inter_500Medium', marginTop: 2 },
   fieldValue: { fontSize: 15, fontFamily: 'Inter_500Medium', lineHeight: 22 },
   verifiedBadge: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12 },
   verifiedText: { fontSize: 14, fontFamily: 'Inter_600SemiBold' },

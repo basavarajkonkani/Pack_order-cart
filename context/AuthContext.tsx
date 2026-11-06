@@ -4,11 +4,13 @@ import {
   onAuthStateChanged,
   signInAnonymously,
 } from 'firebase/auth';
+import auth from '@react-native-firebase/auth';
 import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
 import { initializeAuthSafe, getDb } from '@/lib/firebase';
 import { recordStartupError } from '@/lib/startupErrorReporter';
 import {
   confirmOtp,
+  consumeWebSdkBridgeFn,
   isPhoneAuthAvailable,
   resetPhoneAuth,
   sendOtp,
@@ -20,15 +22,29 @@ import {
   saveFCMToken,
   removeFCMToken,
 } from '@/lib/notifications';
+import { Platform } from 'react-native';
 
 export interface Address {
   id: string;
   label: string;
-  line1: string;
+  /** House / Flat / Building Number (required). */
+  buildingNumber: string;
+  /** Street Address 1 (required). */
+  streetAddress1: string;
+  /** Street Address 2 (optional). */
+  streetAddress2?: string;
+  /** Area / Locality (required). */
+  area: string;
   city: string;
   state: string;
   pincode: string;
   isDefault: boolean;
+  /**
+   * Legacy single-line street field for addresses saved before the structured
+   * form was introduced. New addresses store the structured fields above; this
+   * is kept only so old records keep rendering until they are re-saved.
+   */
+  line1?: string;
 }
 
 export interface UserProfile {
@@ -45,6 +61,18 @@ export interface UserProfile {
   role: 'customer' | 'admin';
 }
 
+/** Formats the first line of an address from the structured fields, falling
+ *  back to the legacy single-line `line1` for addresses saved before the
+ *  structured form was introduced (keeps old records rendering correctly). */
+export function formatAddressLine1(addr: Address): string {
+  if (addr.buildingNumber || addr.streetAddress1 || addr.streetAddress2 || addr.area) {
+    return [addr.buildingNumber, addr.streetAddress1, addr.streetAddress2, addr.area]
+      .filter(Boolean)
+      .join(', ');
+  }
+  return addr.line1 ?? '';
+}
+
 /** Formats the "city, state – pincode" line, omitting separators for missing fields. */
 export function formatAddressLine2(addr: Address): string {
   const cityState = [addr.city, addr.state].filter(Boolean).join(', ');
@@ -53,8 +81,9 @@ export function formatAddressLine2(addr: Address): string {
 
 /** Formats a saved address into the multi-line string used for delivery/order records. */
 export function formatAddress(addr: Address): string {
+  const firstLine = formatAddressLine1(addr);
   const secondLine = formatAddressLine2(addr);
-  return secondLine ? `${addr.line1}\n${secondLine}` : addr.line1;
+  return [firstLine, secondLine].filter(Boolean).join('\n');
 }
 
 interface AuthContextType {
@@ -104,62 +133,127 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // This must happen in useEffect to ensure it runs after component mounts
   useEffect(() => {
     let isMounted = true;
+    let unsubscribeAuth: (() => void) | undefined;
+    let unsubscribeNativeAuth: (() => void) | undefined;
 
     (async () => {
       try {
         console.log('[AuthContext] Starting Firebase Auth initialization...');
-        
-        // Await Firebase Auth initialization (may throw if AsyncStorage not ready, etc.)
-        const authInstance = await initializeAuthSafe();
 
-        if (!isMounted) {
-          console.log('[AuthContext] Component unmounted during auth init, skipping setup');
-          return;
+        if (Platform.OS === 'web') {
+          // Web: Use Firebase JS SDK
+          const authInstance = await initializeAuthSafe();
+
+          if (!isMounted) {
+            console.log('[AuthContext] Component unmounted during auth init, skipping setup');
+            return;
+          }
+
+          console.log('[AuthContext] Firebase Auth instance obtained successfully');
+
+          // Set up the auth state listener
+          unsubscribeAuth = onAuthStateChanged(authInstance, async (firebaseUser) => {
+            if (!isMounted) {
+              console.log('[AuthContext] Auth state changed but component unmounted');
+              return;
+            }
+
+            console.log('[AuthContext] Auth state changed:', firebaseUser?.uid ? 'User logged in' : 'No user');
+
+            if (!firebaseUser) {
+              // No session yet — sign in anonymously
+              try {
+                console.log('[AuthContext] Initiating anonymous sign-in...');
+                await signInAnonymously(authInstance);
+                console.log('[AuthContext] Anonymous sign-in successful, awaiting auth state callback...');
+              } catch (err) {
+                console.error('[auth] Anonymous sign-in failed:', err);
+                recordStartupError(
+                  err instanceof Error ? err.message : 'Unknown error',
+                  'firebase',
+                  'Anonymous sign-in'
+                );
+                if (isMounted) setLoading(false);
+              }
+              return;
+            }
+
+            if (isMounted) {
+              console.log('[AuthContext] Setting authenticated user:', firebaseUser.uid);
+              setUser(firebaseUser);
+            }
+          });
+        } else {
+          // Native: Use @react-native-firebase/auth for OTP, but route all
+          // Firestore operations through the web JS SDK (getDb()). The web JS
+          // SDK has a separate auth session, so we must sign it in here too and
+          // keep it in sync with the native SDK session.
+          //
+          // Architecture on native:
+          //   @react-native-firebase/auth  → OTP sign-in (handles Android SMS)
+          //   firebase/auth (web SDK)      → Firestore auth token (request.auth.uid)
+          //
+          // The web SDK user is the source of truth for `user` state and for
+          // every document field that carries a userId — this ensures that
+          // request.auth.uid always matches the userId stored on orders/carts/users.
+          console.log('[AuthContext] Native platform detected, using dual-SDK bridge');
+
+          // Initialize the web SDK auth (AsyncStorage persistence).
+          const webAuth = await initializeAuthSafe();
+
+          if (!isMounted) {
+            console.log('[AuthContext] Component unmounted during auth init, skipping setup');
+            return;
+          }
+
+          // Listen to the web SDK auth state.
+          // This fires once immediately with the persisted session (if any),
+          // then again whenever signInAnonymously / signInWithCredential changes it.
+          unsubscribeAuth = onAuthStateChanged(webAuth, async (webUser) => {
+            if (!isMounted) return;
+
+            console.log('[AuthContext] Web SDK auth state changed:', webUser?.uid ?? 'no user', '| isAnonymous:', webUser?.isAnonymous);
+
+            if (!webUser) {
+              // No web SDK session — sign in anonymously so Firestore has a
+              // request.auth.uid to match against carts/{uid} and users/{uid}.
+              try {
+                console.log('[AuthContext] Web SDK: signing in anonymously...');
+                await signInAnonymously(webAuth);
+                console.log('[AuthContext] Web SDK: anonymous sign-in sent, awaiting state callback...');
+              } catch (err) {
+                console.error('[auth] Web SDK anonymous sign-in failed:', err);
+                recordStartupError(
+                  err instanceof Error ? err.message : 'Unknown error',
+                  'firebase',
+                  'Web SDK anonymous sign-in (native)'
+                );
+                if (isMounted) setLoading(false);
+              }
+              return;
+            }
+
+            // Web SDK user is now authenticated — use its UID for all Firestore ops.
+            if (isMounted) {
+              console.log('[AuthContext] Setting user from web SDK:', webUser.uid);
+              setUser(webUser);
+            }
+          });
+
+          // Also subscribe to the native SDK so it triggers the OTP SMS flow,
+          // but do NOT use the native user for `user` state. The native SDK is
+          // only used by phoneAuth.ts for signInWithPhoneNumber.
+          unsubscribeNativeAuth = auth().onAuthStateChanged(async (nativeUser) => {
+            if (!isMounted) return;
+            console.log('[AuthContext] Native SDK auth state changed:', nativeUser?.uid ?? 'no user', '| isAnonymous:', nativeUser?.isAnonymous);
+            // No state update here — the web SDK listener above manages `user`.
+            // If native has no user and web SDK will get one via anonymous sign-in above.
+          });
         }
 
-        console.log('[AuthContext] Firebase Auth instance obtained successfully');
-
-        // Set up the auth state listener
-        const unsubscribeAuth = onAuthStateChanged(authInstance, async (firebaseUser) => {
-          if (!isMounted) {
-            console.log('[AuthContext] Auth state changed but component unmounted');
-            return;
-          }
-
-          console.log('[AuthContext] Auth state changed:', firebaseUser?.uid ? 'User logged in' : 'No user');
-
-          if (!firebaseUser) {
-            // No session yet — sign in anonymously so every device has a stable,
-            // real Firebase UID we can attach orders/profile data to.
-            try {
-              console.log('[AuthContext] Initiating anonymous sign-in...');
-              await signInAnonymously(authInstance);
-              console.log('[AuthContext] Anonymous sign-in successful, awaiting auth state callback...');
-              // Note: the onAuthStateChanged callback will fire again automatically
-              // after anonymous sign-in completes, with the new user. We don't set
-              // anything here; the next callback iteration will handle it.
-            } catch (err) {
-              console.error('[auth] Anonymous sign-in failed:', err);
-              recordStartupError(
-                err instanceof Error ? err.message : 'Unknown error',
-                'firebase',
-                'Anonymous sign-in'
-              );
-              // Don't set initError here; anonymous sign-in failure isn't fatal yet
-              // (may recover on next attempt)
-              if (isMounted) setLoading(false);
-            }
-            return;
-          }
-
-          if (isMounted) {
-            console.log('[AuthContext] Setting authenticated user:', firebaseUser.uid);
-            setUser(firebaseUser);
-          }
-        });
-
         return () => {
-          unsubscribeAuth();
+          if (unsubscribeAuth) unsubscribeAuth();
+          if (unsubscribeNativeAuth) unsubscribeNativeAuth();
         };
       } catch (err) {
         // Firebase Auth initialization failed
@@ -247,16 +341,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     code: string,
     tenDigitNumber: string
   ): Promise<ConfirmOtpResult> => {
-    console.log('[AuthContext] Starting verifyPhoneOtp');
-    console.log('[AuthContext] verificationId length:', verificationId?.length);
-    console.log('[AuthContext] code:', code);
-    
+    console.log('[AuthContext] ── STEP 3: verifyPhoneOtp() called ──────────────────');
+    console.log('[AuthContext] Platform:', Platform.OS);
+    console.log('[AuthContext] verificationId (truthy):', !!verificationId, '| length:', verificationId?.length);
+    console.log('[AuthContext] code length:', code?.length);
+    console.log('[AuthContext] tenDigitNumber:', tenDigitNumber);
+
     let result: ConfirmOtpResult;
     try {
+      console.log('[AuthContext] STEP 3a: Calling confirmOtp() →');
       result = await confirmOtp(verificationId, code);
-      console.log('[AuthContext] confirmOtp succeeded, preservedGuestData:', result.preservedGuestData);
+      console.log('[AuthContext] STEP 3b: confirmOtp() returned ✅');
+      console.log('[AuthContext] preservedGuestData:', result.preservedGuestData);
     } catch (err) {
-      console.error('[AuthContext] confirmOtp failed:', err);
+      console.error('[AuthContext] STEP 3 confirmOtp() FAILED ❌');
+      console.error('[AuthContext] Error:', err);
       recordStartupError(
         err instanceof Error ? err.message : 'Unknown error',
         'firebase',
@@ -267,49 +366,104 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     // The challenge is single-use; drop it so a later verification starts fresh.
     resetPhoneAuth();
-    console.log('[AuthContext] resetPhoneAuth called');
+    console.log('[AuthContext] STEP 3c: resetPhoneAuth() called (web reCAPTCHA cleanup)');
+
+    // On native: bridge the web SDK auth session to the same UID that the native
+    // SDK just signed into. confirmOtpNative queued a closure that calls
+    // signInWithCredential(webAuth, PhoneAuthProvider.credential(vid, code)).
+    // We invoke it here, right after OTP confirmation, while the OTP window is
+    // still open and the verificationId is still valid on the Firebase server.
+    if (Platform.OS !== 'web') {
+      const bridgeFn = consumeWebSdkBridgeFn();
+      if (bridgeFn) {
+        try {
+          console.log('[AuthContext] STEP 3c2: Running web SDK bridge function...');
+          const { getAuthInstanceSync } = await import('@/lib/firebase');
+          const webAuth = getAuthInstanceSync();
+          await bridgeFn(webAuth);
+          console.log('[AuthContext] STEP 3c2: Web SDK bridge complete ✅ — Firestore auth UID now matches native UID');
+        } catch (bridgeErr) {
+          // Non-fatal: log and continue. If the bridge failed (e.g., OTP window
+          // already closed), the web SDK stays on the anonymous UID.
+          console.warn('[AuthContext] STEP 3c2: Web SDK bridge failed (non-fatal):', bridgeErr);
+        }
+      } else {
+        console.warn('[AuthContext] STEP 3c2: No web SDK bridge function found — OTP confirmation may not have set one');
+      }
+    }
+
+    // Get the current user (from either SDK)
+    // On native: prefer the web SDK user since that's what Firestore's
+    // request.auth.uid matches. The bridge above should have updated it.
+    let activeUser;
+    if (Platform.OS === 'web') {
+      const { getAuthInstanceSync } = await import('@/lib/firebase');
+      const authInstance = getAuthInstanceSync();
+      activeUser = authInstance.currentUser;
+    } else {
+      // Use the web SDK user — this is the UID that Firestore sees.
+      // The web SDK onAuthStateChanged may not have fired yet (async),
+      // so read currentUser directly from the web SDK instance.
+      const { getAuthInstanceSync } = await import('@/lib/firebase');
+      const webAuth = getAuthInstanceSync();
+      activeUser = webAuth.currentUser;
+      // If the web SDK user is still anonymous (bridge failed or hasn't resolved yet),
+      // fall back to the native SDK user so the phone number is written under the
+      // correct phone-auth UID. This prevents the profile from being saved under
+      // the wrong anonymous UID, which would cause profile?.phone to be missing on
+      // the next app open and force unnecessary re-verification.
+      if (!activeUser || activeUser.isAnonymous) {
+        const nativeUser = auth().currentUser;
+        if (nativeUser && !nativeUser.isAnonymous) {
+          console.warn('[AuthContext] STEP 3d: Web SDK user is anonymous after bridge — using native SDK user UID for profile write');
+          activeUser = nativeUser as any;
+        } else if (!activeUser) {
+          console.warn('[AuthContext] STEP 3d: Web SDK currentUser is null, falling back to native SDK user');
+          activeUser = nativeUser as any;
+        }
+      }
+    }
+
+    console.log('[AuthContext] STEP 3d: activeUser after confirmOtp:', activeUser?.uid ?? 'null');
+    console.log('[AuthContext] activeUser.isAnonymous:', activeUser?.isAnonymous);
 
     // Write against auth.currentUser rather than the `user` state value: on the
     // fallback path confirmOtp swapped the account, and the onAuthStateChanged
     // listener has not re-rendered us yet, so `user` still holds the old UID.
     try {
-      const { getAuthInstanceSync } = await import('@/lib/firebase');
-      const authInstance = getAuthInstanceSync();
-      const active = authInstance.currentUser;
-      console.log('[AuthContext] Current user after confirmOtp:', active?.uid);
-      
-      if (active) {
-        const userRef = doc(getDb(), USERS_COLLECTION, active.uid);
+      if (activeUser) {
+        const userRef = doc(getDb(), USERS_COLLECTION, activeUser.uid);
         const snap = await getDoc(userRef);
+        console.log('[AuthContext] STEP 3e: Firestore profile doc exists:', snap.exists());
         if (snap.exists()) {
-          // Only the phone number. `role` is deliberately left alone: when a phone
-          // sign-in lands on an account that is already an admin, writing
-          // role: 'customer' would demote it, and firestore.rules permits that
-          // write through the isAdmin() branch rather than blocking it. `createdAt`
-          // is left alone too so the original signup date survives re-verification.
           await setDoc(userRef, { phone: tenDigitNumber }, { merge: true });
-          console.log('[AuthContext] Phone number saved to existing profile');
+          console.log('[AuthContext] STEP 3f: Phone number merged into existing profile ✅');
         } else {
           await setDoc(userRef, {
             phone: tenDigitNumber,
             role: 'customer',
             createdAt: serverTimestamp(),
           });
-          console.log('[AuthContext] New profile created with phone number');
+          console.log('[AuthContext] STEP 3f: New Firestore profile created with phone ✅');
         }
 
         // Register for push notifications after successful phone verification
         try {
           const permissionResult = await registerForPushNotifications();
+          console.log('[AuthContext] Push notification permission granted:', permissionResult.granted);
           if (permissionResult.granted) {
             await saveFCMToken();
+            console.log('[AuthContext] STEP 3g: FCM token saved ✅');
           }
         } catch (err) {
-          console.warn('[auth] Failed to setup push notifications:', err);
+          console.warn('[AuthContext] Push notification setup failed (non-fatal):', err);
         }
+      } else {
+        console.warn('[AuthContext] STEP 3e: activeUser is null — skipping Firestore profile write');
       }
     } catch (err) {
-      console.error('[AuthContext] Failed to save phone number to profile:', err);
+      console.error('[AuthContext] STEP 3f FAILED: Firestore profile save error ❌');
+      console.error('[AuthContext] Error:', err);
       recordStartupError(
         err instanceof Error ? err.message : 'Unknown error',
         'firebase',
@@ -318,15 +472,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       // Don't rethrow; the verification succeeded, just the profile save failed
     }
 
-    console.log('[AuthContext] verifyPhoneOtp completed successfully');
+    console.log('[AuthContext] STEP 3 COMPLETE ✅ — returning to verify-mobile.tsx');
     return result;
   };
 
   const saveAddresses = async (addresses: Address[]) => {
-    if (!user) return;
-    const userRef = doc(getDb(), USERS_COLLECTION, user.uid);
-    await setDoc(userRef, { addresses }, { merge: true });
-    setProfile((prev) => (prev ? { ...prev, addresses } : prev));
+    if (!user) {
+      console.error('[auth] Cannot save addresses: user is not set');
+      throw new Error('User not authenticated');
+    }
+    
+    try {
+      console.log('[auth] Saving addresses for user:', user.uid);
+      console.log('[auth] Number of addresses:', addresses.length);
+      
+      const userRef = doc(getDb(), USERS_COLLECTION, user.uid);
+      await setDoc(userRef, { addresses }, { merge: true });
+      
+      console.log('[auth] ✅ Addresses saved successfully to Firestore');
+      setProfile((prev) => (prev ? { ...prev, addresses } : prev));
+    } catch (err: any) {
+      console.error('[auth] ❌ Failed to save addresses to Firestore');
+      console.error('[auth] Error code:', err?.code);
+      console.error('[auth] Error message:', err?.message);
+      console.error('[auth] Full error:', err);
+      throw err;
+    }
   };
 
   const addAddress = async (addr: Omit<Address, 'id' | 'isDefault'>) => {

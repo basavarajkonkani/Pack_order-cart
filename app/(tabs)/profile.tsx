@@ -18,6 +18,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 import * as Haptics from 'expo-haptics';
+import { isValidEmail, isValidPhone, isValidGst } from '@/lib/validations';
 
 const MENU: Array<{ icon: string; label: string; route: string }> = [
   { icon: 'clipboard', label: 'My Orders', route: '/(tabs)/orders' },
@@ -37,17 +38,19 @@ export default function ProfileScreen() {
   const { orders } = useCart();
   const { profile, updateProfile } = useAuth();
   const topPad = Platform.OS === 'web' ? 8 : insets.top + 8;
+  const modalTopPad = Platform.OS === 'web' ? 16 : insets.top + 16;
 
-  // Profile fields — sourced from Firestore via AuthContext, with sensible defaults.
-  const name = profile?.name || 'Customer Name';
-  const email = profile?.email || 'customer@business.com';
-  const phone = profile?.phone || '+91 98765 43210';
+  // Profile fields — sourced from Firestore via AuthContext
+  const name = profile?.name || '';
+  const email = profile?.email || '';
+  const phone = profile?.phone || '';
   const company = profile?.company || '';
   const gstNumber = profile?.gstNumber || '';
 
   // Modal state
   const [editModal, setEditModal] = useState(false);
   const [gstModal, setGstModal] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   // Draft state for edit
   const [draftName, setDraftName] = useState(name);
@@ -56,24 +59,74 @@ export default function ProfileScreen() {
   const [draftCompany, setDraftCompany] = useState(company);
   const [draftGst, setDraftGst] = useState(gstNumber);
 
+  // Inline validation errors for the two modals.
+  const [editErrors, setEditErrors] = useState<{ name?: string; email?: string; phone?: string }>({});
+  const [gstErrors, setGstErrors] = useState<{ gst?: string }>({});
+
   const openEdit = () => {
     setDraftName(name);
     setDraftEmail(email);
     setDraftPhone(phone);
     setDraftCompany(company);
+    setEditErrors({});
     setEditModal(true);
   };
 
   const saveProfile = async () => {
-    await updateProfile({ name: draftName, email: draftEmail, phone: draftPhone, company: draftCompany });
-    if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setEditModal(false);
+    // Validate before persisting.
+    const errs: { name?: string; email?: string; phone?: string } = {};
+    if (!draftName.trim()) errs.name = 'Name is required';
+    if (!isValidEmail(draftEmail)) errs.email = 'Enter a valid email address';
+    if (draftPhone.trim() && !isValidPhone(draftPhone)) errs.phone = 'Enter a valid 10-digit mobile number';
+    setEditErrors(errs);
+    if (Object.keys(errs).length > 0) {
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      return;
+    }
+
+    try {
+      setSaving(true);
+      console.log('[profile] Saving profile updates');
+      await updateProfile({
+        name: draftName.trim(),
+        email: draftEmail.trim(),
+        phone: draftPhone.trim(),
+        company: draftCompany.trim(),
+      });
+      console.log('[profile] ✅ Profile saved successfully');
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setEditErrors({});
+      setEditModal(false);
+    } catch (err: any) {
+      console.error('[profile] ❌ Failed to save profile:', err);
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const saveGst = async () => {
-    await updateProfile({ gstNumber: draftGst });
-    if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-    setGstModal(false);
+    // GST is optional, but if provided it must be a valid 15-char GSTIN.
+    if (!isValidGst(draftGst)) {
+      setGstErrors({ gst: 'Enter a valid 15-character GST number' });
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+      return;
+    }
+
+    try {
+      setSaving(true);
+      console.log('[profile] Saving GST details');
+      await updateProfile({ gstNumber: draftGst.trim() });
+      console.log('[profile] ✅ GST details saved successfully');
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setGstErrors({});
+      setGstModal(false);
+    } catch (err: any) {
+      console.error('[profile] ❌ Failed to save GST:', err);
+      if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -85,8 +138,8 @@ export default function ProfileScreen() {
             <Feather name="user" size={32} color="#fff" />
           </View>
           <View style={styles.avatarInfo}>
-            <Text style={styles.name}>{name}</Text>
-            <Text style={styles.emailText}>{email}</Text>
+            <Text style={styles.name}>{name || 'Welcome to Pacmonk'}</Text>
+            <Text style={styles.emailText}>{email || 'Add your email'}</Text>
             {company ? <Text style={styles.company}>{company}</Text> : null}
           </View>
           <TouchableOpacity activeOpacity={0.7} style={styles.editBtn} onPress={openEdit}>
@@ -180,31 +233,39 @@ export default function ProfileScreen() {
           style={[styles.modalRoot, { backgroundColor: colors.background }]}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <View style={[styles.modalHeader, { borderBottomColor: colors.border, backgroundColor: colors.card }]}>
-            <Pressable onPress={() => setEditModal(false)} style={({ pressed }) => [pressed && { opacity: 0.6 }]}>
+          <View style={[styles.modalHeader, { borderBottomColor: colors.border, backgroundColor: colors.card, paddingTop: modalTopPad }]}>
+            <Pressable onPress={() => setEditModal(false)} disabled={saving} style={({ pressed }) => [pressed && { opacity: 0.6 }]}>
               <Text style={[styles.modalCancel, { color: colors.mutedForeground }]}>Cancel</Text>
             </Pressable>
             <Text style={[styles.modalTitle, { color: colors.foreground }]}>Edit Profile</Text>
-            <Pressable onPress={saveProfile} style={({ pressed }) => [pressed && { opacity: 0.7 }]}>
-              <Text style={[styles.modalSave, { color: colors.primary }]}>Save</Text>
+            <Pressable onPress={saveProfile} disabled={saving} style={({ pressed }) => [pressed && { opacity: 0.7 }]}>
+              <Text style={[styles.modalSave, { color: saving ? colors.mutedForeground : colors.primary }]}>
+                {saving ? 'Saving...' : 'Save'}
+              </Text>
             </Pressable>
           </View>
-          <ScrollView contentContainerStyle={styles.modalScroll}>
+          <ScrollView contentContainerStyle={styles.modalScroll} keyboardShouldPersistTaps="handled">
             {[
-              { label: 'Full Name', value: draftName, setter: setDraftName, placeholder: 'Enter your name' },
-              { label: 'Email Address', value: draftEmail, setter: setDraftEmail, placeholder: 'your@email.com' },
-              { label: 'Phone Number', value: draftPhone, setter: setDraftPhone, placeholder: '+91 XXXXX XXXXX' },
-              { label: 'Company Name', value: draftCompany, setter: setDraftCompany, placeholder: 'Your Business Pvt Ltd' },
+              { label: 'Full Name', value: draftName, setter: (v: string) => { setDraftName(v); setEditErrors((e) => ({ ...e, name: undefined })); }, placeholder: 'Enter your name', keyboardType: 'default' as const, error: editErrors.name },
+              { label: 'Email Address', value: draftEmail, setter: (v: string) => { setDraftEmail(v); setEditErrors((e) => ({ ...e, email: undefined })); }, placeholder: 'your@email.com', keyboardType: 'email-address' as const, autoCapitalize: 'none' as const, error: editErrors.email },
+              { label: 'Phone Number', value: draftPhone, setter: (v: string) => { setDraftPhone(v.replace(/[^0-9]/g, '').slice(0, 10)); setEditErrors((e) => ({ ...e, phone: undefined })); }, placeholder: '10-digit mobile number', keyboardType: 'number-pad' as const, maxLength: 10, error: editErrors.phone },
+              { label: 'Company Name', value: draftCompany, setter: setDraftCompany, placeholder: 'Your company name', keyboardType: 'default' as const, error: undefined },
             ].map((field) => (
               <View key={field.label} style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>{field.label}</Text>
                 <TextInput
-                  style={[styles.fieldInput, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.card }]}
+                  style={[styles.fieldInput, { color: colors.foreground, borderColor: field.error ? colors.destructive : colors.border, backgroundColor: colors.card, borderWidth: field.error ? 1.5 : 1 }]}
                   value={field.value}
                   onChangeText={field.setter}
                   placeholder={field.placeholder}
                   placeholderTextColor={colors.mutedForeground}
+                  keyboardType={field.keyboardType}
+                  autoCapitalize={field.autoCapitalize}
+                  maxLength={field.maxLength}
                 />
+                {field.error ? (
+                  <Text style={[styles.fieldError, { color: colors.destructive }]}>{field.error}</Text>
+                ) : null}
               </View>
             ))}
           </ScrollView>
@@ -217,13 +278,15 @@ export default function ProfileScreen() {
           style={[styles.modalRoot, { backgroundColor: colors.background }]}
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <View style={[styles.modalHeader, { borderBottomColor: colors.border, backgroundColor: colors.card }]}>
-            <Pressable onPress={() => setGstModal(false)} style={({ pressed }) => [pressed && { opacity: 0.6 }]}>
+          <View style={[styles.modalHeader, { borderBottomColor: colors.border, backgroundColor: colors.card, paddingTop: modalTopPad }]}>
+            <Pressable onPress={() => setGstModal(false)} disabled={saving} style={({ pressed }) => [pressed && { opacity: 0.6 }]}>
               <Text style={[styles.modalCancel, { color: colors.mutedForeground }]}>Cancel</Text>
             </Pressable>
             <Text style={[styles.modalTitle, { color: colors.foreground }]}>GST Details</Text>
-            <Pressable onPress={saveGst} style={({ pressed }) => [pressed && { opacity: 0.7 }]}>
-              <Text style={[styles.modalSave, { color: colors.primary }]}>Save</Text>
+            <Pressable onPress={saveGst} disabled={saving} style={({ pressed }) => [pressed && { opacity: 0.7 }]}>
+              <Text style={[styles.modalSave, { color: saving ? colors.mutedForeground : colors.primary }]}>
+                {saving ? 'Saving...' : 'Save'}
+              </Text>
             </Pressable>
           </View>
           <ScrollView contentContainerStyle={styles.modalScroll}>
@@ -236,13 +299,16 @@ export default function ProfileScreen() {
             <View style={styles.fieldGroup}>
               <Text style={[styles.fieldLabel, { color: colors.mutedForeground }]}>GST Number</Text>
               <TextInput
-                style={[styles.fieldInput, { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.card }]}
+                style={[styles.fieldInput, { color: colors.foreground, borderColor: gstErrors.gst ? colors.destructive : colors.border, backgroundColor: colors.card, borderWidth: gstErrors.gst ? 1.5 : 1 }]}
                 value={draftGst}
-                onChangeText={setDraftGst}
+                onChangeText={(v) => { setDraftGst(v); setGstErrors({}); }}
                 placeholder="e.g. 29ABCDE01234F1Z5"
                 placeholderTextColor={colors.mutedForeground}
                 autoCapitalize="characters"
               />
+              {gstErrors.gst ? (
+                <Text style={[styles.fieldError, { color: colors.destructive }]}>{gstErrors.gst}</Text>
+              ) : null}
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
@@ -287,8 +353,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingVertical: 16,
+    paddingVertical: 14,
     borderBottomWidth: 1,
+    minHeight: 56,
   },
   modalTitle: { fontSize: 17, fontFamily: 'Inter_700Bold' },
   modalCancel: { fontSize: 16, fontFamily: 'Inter_400Regular' },
@@ -303,6 +370,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontFamily: 'Inter_400Regular',
   },
+  fieldError: { fontSize: 12, fontFamily: 'Inter_500Medium', marginTop: 2 },
   gstInfoBox: { flexDirection: 'row', gap: 10, padding: 14, alignItems: 'flex-start' },
   gstInfoBoxText: { flex: 1, fontSize: 13, fontFamily: 'Inter_400Regular', lineHeight: 20 },
 });

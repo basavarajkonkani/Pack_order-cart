@@ -2,7 +2,7 @@
   "expo": {
     "name": "Pacmonk",
     "slug": "pacmonk",
-    "version": "1.0.5",
+    "version": "1.0.15",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "pacmonk",
@@ -16,14 +16,14 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.pacmonk.app",
-      "buildNumber": "2",
+      "buildNumber": "4",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
     },
     "android": {
       "package": "com.pacmonk.app",
-      "versionCode": 12,
+      "versionCode": 24,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#F3FAF5"
@@ -56,6 +56,12 @@
             "usesCleartextTraffic": false
           }
         }
+      ],
+      [
+        "@react-native-firebase/app",
+        {
+          "detects_json_from_google_services": true
+        }
       ]
     ],
     "experiments": {
@@ -64,9 +70,9 @@
     },
     "extra": {
       "eas": {
-        "projectId": "52285b59-721d-48e2-a8b0-3bb7da9ef249"
+        "projectId": "d91584ab-080f-43d8-91ef-bf4f8ec82d99"
       }
     },
-    "owner": "basavarajkonkani"
+    "owner": "prashanthjaikumar3"
   }
 }
