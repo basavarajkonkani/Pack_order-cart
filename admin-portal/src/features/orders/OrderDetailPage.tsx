@@ -28,8 +28,18 @@ import { ORDER_STATUS_OPTIONS, ORDER_STATUS_CONFIG } from '@/components/orderSta
 import { getItemTitle, getItemSpec } from '@/features/orders/orderItemHelpers';
 import type { OrderStatus } from '@/types/firestore';
 
-function formatCurrency(value: number): string {
+function formatCurrency(value: number | undefined | null): string {
+  if (value == null || isNaN(value)) return '₹0';
   return `₹${value.toLocaleString('en-IN')}`;
+}
+
+function formatDateTime(value: unknown): string {
+  if (!value) return '—';
+  if (typeof value === 'object' && value !== null && 'toDate' in value) {
+    return (value as { toDate: () => Date }).toDate().toLocaleString('en-IN');
+  }
+  const d = new Date(value as string);
+  return isNaN(d.getTime()) ? '—' : d.toLocaleString('en-IN');
 }
 
 export default function OrderDetailPage() {
@@ -218,7 +228,7 @@ function OrderDetailContent({ order, onBack }: OrderDetailContentProps) {
                 <Typography variant="caption" color="text.secondary">
                   Order Date
                 </Typography>
-                <Typography variant="body2">{new Date(order.createdAt).toLocaleString('en-IN')}</Typography>
+                <Typography variant="body2">{formatDateTime(order.createdAt)}</Typography>
               </Grid>
             </Grid>
           </Paper>

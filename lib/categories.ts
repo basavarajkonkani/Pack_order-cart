@@ -1,5 +1,5 @@
 import { collection, getDocs } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { getDb } from '@/lib/firebase';
 
 export interface AppCategory {
   id: string;
@@ -26,7 +26,7 @@ export const FALLBACK_CATEGORIES: AppCategory[] = [
  */
 export async function fetchAppCategories(): Promise<AppCategory[]> {
   try {
-    const snap = await getDocs(collection(db, 'categories'));
+    const snap = await getDocs(collection(getDb(), 'categories'));
     if (snap.empty) return FALLBACK_CATEGORIES;
     const enabled = snap.docs
       .map((d) => ({ id: d.id, ...d.data() } as AppCategory))

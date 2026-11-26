@@ -3,7 +3,6 @@ import {
   User,
   onAuthStateChanged,
   signInAnonymously,
-  signInWithCustomToken,
 } from 'firebase/auth';
 import auth from '@react-native-firebase/auth';
 import { doc, getDoc, onSnapshot, serverTimestamp, setDoc } from 'firebase/firestore';
@@ -13,6 +12,7 @@ import {
   confirmOtp,
   consumeWebSdkBridgeFn,
   isPhoneAuthAvailable,
+  isOtpFlowActive,
   resetPhoneAuth,
   sendOtp,
   toE164,
@@ -241,52 +241,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
           });
 
-          // Also subscribe to the native SDK so it triggers the OTP SMS flow,
-          // but do NOT use the native user for `user` state. The native SDK is
-          // only used by phoneAuth.ts for signInWithPhoneNumber.
+          // Monitor the native SDK auth state. During an active OTP flow
+          // (isOtpFlowActive() === true), Android may auto-verify the SMS via
+          // SMS Retriever before the user presses "Verify & Continue". When that
+          // happens, the native SDK signs the user in automatically and fires
+          // onAuthStateChanged — but the web SDK is still on the anonymous session.
+          // We detect this and bridge the web SDK immediately so Firestore sees
+          // the correct authenticated UID.
           //
-          // CRITICAL FIX: When the native SDK has a non-anonymous (phone-verified)
-          // user — either on startup (returning user) or after OTP verification —
-          // we must immediately bridge the web SDK to the SAME UID using the
-          // native user's ID token (signInWithCustomToken). Without this, the web
-          // SDK stays on its own anonymous session, Firestore sees a different
-          // request.auth.uid, and all reads/writes fail with permission-denied.
+          // On app STARTUP (isOtpFlowActive() === false), the native SDK may
+          // restore a persisted phone-auth session. We do NOT bridge in that case
+          // because the web SDK has its own AsyncStorage persistence and will
+          // restore its own session. Bridging at startup would require a valid OTP
+          // credential, which is not available after the OTP window has closed.
           unsubscribeNativeAuth = auth().onAuthStateChanged(async (nativeUser) => {
             if (!isMounted) return;
-            console.log('[AuthContext] Native SDK auth state changed:', nativeUser?.uid ?? 'no user', '| isAnonymous:', nativeUser?.isAnonymous);
+            console.log('[AuthContext] Native SDK auth state:', nativeUser?.uid ?? 'no user', '| isAnonymous:', nativeUser?.isAnonymous, '| otpFlowActive:', isOtpFlowActive());
 
-            if (nativeUser && !nativeUser.isAnonymous) {
-              // Native has a real (phone-verified) user. Check if the web SDK
-              // is already on the same UID before attempting a bridge.
+            if (nativeUser && !nativeUser.isAnonymous && isOtpFlowActive()) {
+              // Android auto-verification fired during the active OTP flow.
+              // The native SDK signed the user in automatically. Bridge the web SDK.
               const webAuth = getAuthInstanceSync();
               const webUser = webAuth.currentUser;
 
               if (webUser?.uid === nativeUser.uid) {
-                console.log('[AuthContext] Native→Web bridge: web SDK already matches native UID, skipping');
+                console.log('[AuthContext] Native auto-verify: web SDK already matches native UID, skipping bridge');
                 return;
               }
 
-              console.log('[AuthContext] Native→Web bridge: native UID:', nativeUser.uid, '| web UID:', webUser?.uid ?? 'none');
-              console.log('[AuthContext] Native→Web bridge: bridging web SDK using native ID token...');
+              console.log('[AuthContext] Native auto-verify: bridging web SDK to auto-verified UID:', nativeUser.uid);
 
-              try {
-                // Get the native user's current ID token and use it to sign
-                // the web SDK into the same account via signInWithCustomToken.
-                // Firebase accepts its own ID tokens as custom tokens when the
-                // project is the same, allowing cross-SDK session sync.
-                const idToken = await nativeUser.getIdToken(/* forceRefresh */ false);
-                await signInWithCustomToken(webAuth, idToken);
-                console.log('[AuthContext] Native→Web bridge: ✅ web SDK now signed in with native UID:', nativeUser.uid);
-                // onAuthStateChanged on the web SDK will fire next and call setUser.
-              } catch (bridgeErr: any) {
-                console.error('[AuthContext] Native→Web bridge: ❌ failed:', bridgeErr?.code, bridgeErr?.message);
-                // Non-fatal on fresh install (OTP flow will re-bridge after verification).
-                // Fatal on returning users — record it so the error screen shows.
-                recordStartupError(
-                  bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr),
-                  'firebase',
-                  'Native→Web SDK bridge (startup)'
-                );
+              // Try the credential bridge queued by confirmOtpNative (if it ran),
+              // otherwise wait — the user may still press Verify & Continue and
+              // confirmOtpNative will queue the bridge then.
+              const bridgeFn = consumeWebSdkBridgeFn();
+              if (bridgeFn) {
+                try {
+                  await bridgeFn(webAuth);
+                  console.log('[AuthContext] Native auto-verify: web SDK bridged via credential ✅');
+                } catch (bridgeErr: any) {
+                  console.warn('[AuthContext] Native auto-verify: credential bridge failed:', bridgeErr?.code, bridgeErr?.message);
+                }
+              } else {
+                console.log('[AuthContext] Native auto-verify: no bridge fn queued yet — will bridge when confirmOtp runs');
               }
             }
           });
@@ -410,10 +407,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     console.log('[AuthContext] STEP 3c: resetPhoneAuth() called (web reCAPTCHA cleanup)');
 
     // On native: bridge the web SDK auth session to the same UID that the native
-    // SDK just signed into. PRIMARY path: use the native user's fresh ID token
-    // with signInWithCustomToken — this works even after the OTP window closes.
-    // FALLBACK: try the credential bridge queued by confirmOtpNative (requires
-    // the OTP window still being open on Firebase's server side).
+    // SDK just signed into. Use the OTP credential queued by confirmOtpNative —
+    // this uses PhoneAuthProvider.credential(verificationId, code) on the web SDK,
+    // which is the correct path while the OTP window is still open.
+    //
+    // NOTE: signInWithCustomToken(webAuth, idToken) is NOT used here. Firebase ID
+    // tokens are not custom tokens; passing an ID token to signInWithCustomToken
+    // always throws auth/invalid-custom-token. The correct credential-based bridge
+    // is performed below using the OTP credential queued by confirmOtpNative.
     if (Platform.OS !== 'web') {
       const webAuth = getAuthInstanceSync();
       const webUser = webAuth.currentUser;
@@ -422,28 +423,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (nativeUser && !nativeUser.isAnonymous) {
         if (webUser?.uid === nativeUser.uid) {
           console.log('[AuthContext] STEP 3c2: Web SDK already matches native UID ✅ — no bridge needed');
+          // Clear any queued bridge fn since it is not needed.
+          consumeWebSdkBridgeFn();
         } else {
-          // PRIMARY: ID token bridge
-          try {
-            console.log('[AuthContext] STEP 3c2: Bridging via ID token (primary path)...');
-            const idToken = await nativeUser.getIdToken(/* forceRefresh */ false);
-            await signInWithCustomToken(webAuth, idToken);
-            console.log('[AuthContext] STEP 3c2: ✅ Web SDK bridged via ID token — UID:', nativeUser.uid);
-          } catch (primaryErr: any) {
-            console.warn('[AuthContext] STEP 3c2: ID token bridge failed:', primaryErr?.code, '— trying credential bridge');
-            // FALLBACK: credential bridge queued in confirmOtpNative
-            const bridgeFn = consumeWebSdkBridgeFn();
-            if (bridgeFn) {
-              try {
-                await bridgeFn(webAuth);
-                console.log('[AuthContext] STEP 3c2: ✅ Web SDK bridged via credential bridge');
-              } catch (fallbackErr) {
-                console.warn('[AuthContext] STEP 3c2: ❌ Both bridge paths failed:', fallbackErr);
-              }
-            } else {
-              consumeWebSdkBridgeFn(); // clear it
-              console.warn('[AuthContext] STEP 3c2: No credential bridge queued either');
+          // Use the OTP credential bridge queued by confirmOtpNative.
+          // This calls signInWithCredential(webAuth, PhoneAuthProvider.credential(vid, code))
+          // which is the correct cross-SDK sign-in while the OTP window is open.
+          const bridgeFn = consumeWebSdkBridgeFn();
+          if (bridgeFn) {
+            try {
+              console.log('[AuthContext] STEP 3c2: Bridging web SDK via OTP credential...');
+              await bridgeFn(webAuth);
+              console.log('[AuthContext] STEP 3c2: ✅ Web SDK bridged via OTP credential — UID should now match native');
+            } catch (bridgeErr: any) {
+              console.warn('[AuthContext] STEP 3c2: ❌ OTP credential bridge failed:', bridgeErr?.code, bridgeErr?.message);
+              // Non-fatal: the web SDK's own AsyncStorage persistence will
+              // restore the session on the next app launch after the OTP window
+              // is gone. Order writes may fail until the next cold start.
             }
+          } else {
+            console.warn('[AuthContext] STEP 3c2: No credential bridge queued — web SDK bridge skipped');
           }
         }
       } else {
@@ -453,52 +452,46 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
-    // Get the current user (from either SDK).
-    // On native: the web SDK is now bridged, so read its currentUser directly.
-    let activeUser;
-    if (Platform.OS === 'web') {
-      activeUser = getAuthInstanceSync().currentUser;
-    } else {
-      const webAuth = getAuthInstanceSync();
-      activeUser = webAuth.currentUser;
-      // If the web SDK is still anonymous (both bridge paths failed), fall back
-      // to the native user so the phone number is at least written somewhere.
-      if (!activeUser || activeUser.isAnonymous) {
-        const nativeUser = auth().currentUser;
-        if (nativeUser && !nativeUser.isAnonymous) {
-          console.warn('[AuthContext] STEP 3d: Web SDK still anonymous after bridge — using native UID for profile write');
-          activeUser = nativeUser as any;
-        }
-      }
-    }
+    // Write the phone number to Firestore.
+    //
+    // IMPORTANT: Always write to the `user` state UID (the web SDK user that the
+    // profile onSnapshot listener is watching). Do NOT use activeUser.uid here —
+    // the bridge may have failed, making activeUser a different UID (native phone
+    // UID), which would write the phone to a doc the profile listener never reads.
+    //
+    // The `user` state at this point is the anonymous web SDK user. Writing phone
+    // to this doc means profile?.phone will be set correctly on the next read,
+    // which is what the checkout guard checks. Even if the bridge later syncs the
+    // web SDK to the phone UID, the onSnapshot listener will re-attach to the new
+    // UID and that doc will also get the phone merged in below.
+    const writeUid = user?.uid ?? getAuthInstanceSync().currentUser?.uid;
+    console.log('[AuthContext] STEP 3d: writing phone to UID:', writeUid ?? 'null');
 
-    console.log('[AuthContext] STEP 3d: activeUser after confirmOtp:', activeUser?.uid ?? 'null');
-    console.log('[AuthContext] activeUser.isAnonymous:', activeUser?.isAnonymous);
-
-    // Write against auth.currentUser rather than the `user` state value: on the
-    // fallback path confirmOtp swapped the account, and the onAuthStateChanged
-    // listener has not re-rendered us yet, so `user` still holds the old UID.
     try {
-      if (activeUser) {
-        const userRef = doc(getDb(), USERS_COLLECTION, activeUser.uid);
+      if (writeUid) {
+        const userRef = doc(getDb(), USERS_COLLECTION, writeUid);
         const snap = await getDoc(userRef);
         console.log('[AuthContext] STEP 3e: Firestore profile doc exists:', snap.exists());
         if (snap.exists()) {
           await setDoc(userRef, { phone: tenDigitNumber }, { merge: true });
-          console.log('[AuthContext] STEP 3f: Phone number merged into existing profile ✅');
+          console.log('[AuthContext] STEP 3f: Phone number merged into profile ✅ uid:', writeUid);
         } else {
           await setDoc(userRef, {
             phone: tenDigitNumber,
             role: 'customer',
             createdAt: serverTimestamp(),
           });
-          console.log('[AuthContext] STEP 3f: New Firestore profile created with phone ✅');
+          console.log('[AuthContext] STEP 3f: New profile created with phone ✅ uid:', writeUid);
         }
+
+        // Also update local profile state immediately so the checkout guard
+        // sees profile?.phone without waiting for the Firestore snapshot.
+        setProfile((prev) => prev ? { ...prev, phone: tenDigitNumber } : { role: 'customer', phone: tenDigitNumber });
+        console.log('[AuthContext] STEP 3f2: Local profile state updated with phone ✅');
 
         // Register for push notifications after successful phone verification
         try {
           const permissionResult = await registerForPushNotifications();
-          console.log('[AuthContext] Push notification permission granted:', permissionResult.granted);
           if (permissionResult.granted) {
             await saveFCMToken();
             console.log('[AuthContext] STEP 3g: FCM token saved ✅');
@@ -507,7 +500,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           console.warn('[AuthContext] Push notification setup failed (non-fatal):', err);
         }
       } else {
-        console.warn('[AuthContext] STEP 3e: activeUser is null — skipping Firestore profile write');
+        console.warn('[AuthContext] STEP 3e: no UID available — skipping Firestore profile write');
       }
     } catch (err) {
       console.error('[AuthContext] STEP 3f FAILED: Firestore profile save error ❌');

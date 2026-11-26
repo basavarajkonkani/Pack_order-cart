@@ -8,7 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 import { StockSize } from '@/constants/stockProducts';
-import { fetchProduct } from '@/lib/products';
+import { fetchProduct, getDeliveryDisplayText, getPrintingDisplayText } from '@/lib/products';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import * as Haptics from 'expo-haptics';
 
@@ -70,6 +70,12 @@ export default function StockProductDetailScreen() {
 
   const moq = product.moq;
   const subtotal = Math.round(selectedSize.pricePerPiece * quantity * 100) / 100;
+
+  // Delivery + printing lines come from the admin-configured product fields.
+  // Legacy products without these fields fall back to the old behaviour inside
+  // the helpers (see lib/products.ts).
+  const deliveryText = getDeliveryDisplayText(product);
+  const printingText = getPrintingDisplayText(product);
 
   const handleSelectSize = (size: StockSize) => {
     if (Platform.OS !== 'web') Haptics.selectionAsync();
@@ -281,19 +287,25 @@ export default function StockProductDetailScreen() {
         </View>
 
         {/* Delivery Info */}
-        <View style={styles.section}>
-          <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Delivery Information</Text>
-          <View style={[styles.deliveryCard, { backgroundColor: colors.success + '14', borderRadius: colors.radius }]}>
-            <View style={styles.deliveryRow}>
-              <Feather name="truck" size={16} color={colors.success} />
-              <Text style={[styles.deliveryText, { color: colors.success }]}>Ships within 24 hours</Text>
-            </View>
-            <View style={styles.deliveryRow}>
-              <Feather name="package" size={16} color={colors.success} />
-              <Text style={[styles.deliveryText, { color: colors.success }]}>Plain pouches without custom printing</Text>
+        {deliveryText || printingText ? (
+          <View style={styles.section}>
+            <Text style={[styles.sectionTitle, { color: colors.foreground }]}>Delivery Information</Text>
+            <View style={[styles.deliveryCard, { backgroundColor: colors.success + '14', borderRadius: colors.radius }]}>
+              {deliveryText ? (
+                <View style={styles.deliveryRow}>
+                  <Feather name="truck" size={16} color={colors.success} />
+                  <Text style={[styles.deliveryText, { color: colors.success }]}>{deliveryText}</Text>
+                </View>
+              ) : null}
+              {printingText ? (
+                <View style={styles.deliveryRow}>
+                  <Feather name="package" size={16} color={colors.success} />
+                  <Text style={[styles.deliveryText, { color: colors.success }]}>{printingText}</Text>
+                </View>
+              ) : null}
             </View>
           </View>
-        </View>
+        ) : null}
 
         {/* Quantity */}
         <View style={styles.section}>

@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View, Alert, Share } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View, Alert } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { Feather } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCart, getItemTitle, getItemSpec } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
-import { generateInvoiceHTML, generateInvoiceText } from '@/lib/invoiceGenerator';
+import { generateInvoiceHTML } from '@/lib/invoiceGenerator';
 import { fetchBusinessSettings } from '@/lib/businessSettings';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
@@ -20,14 +20,99 @@ const TIMELINE = [
   { key: 'delivered', label: 'Delivered', icon: 'package' },
 ];
 
-const STATUS_DATES = [
-  '20 May 2026, 10:15 AM',
-  '21 May 2026, 03:15 PM',
-  '22 May 2026, 09:00 AM',
-  '24 May 2026, 11:30 AM',
-  '28 May 2026',
-  '30 May 2026',
-];
+/**
+ * Business days offset for each milestone, measured from Order Confirmed (index 0).
+ * These are estimates shown only for stages that haven't happened yet.
+ * Adjust these values to match your actual production schedule.
+ */
+const MILESTONE_OFFSETS_DAYS = [0, 1, 2, 4, 8, 10];
+
+/**
+ * Safely parse a createdAt value that may arrive from Firestore as:
+ *   - an ISO string ("2026-10-25T10:15:00.000Z")
+ *   - a Firestore Timestamp object ({ seconds: number, nanoseconds: number })
+ *   - a plain number (Unix ms epoch)
+ *   - a JS Date
+ * Returns null if the value cannot be parsed.
+ */
+function parseOrderDate(createdAt: unknown): Date | null {
+  if (!createdAt) return null;
+  if (createdAt instanceof Date) return isNaN(createdAt.getTime()) ? null : createdAt;
+  if (typeof createdAt === 'number') return new Date(createdAt);
+  if (typeof createdAt === 'string') {
+    const d = new Date(createdAt);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  // Firestore Timestamp shape: { seconds, nanoseconds }
+  if (typeof createdAt === 'object' && 'seconds' in (createdAt as object)) {
+    const ts = createdAt as { seconds: number; nanoseconds?: number };
+    return new Date(ts.seconds * 1000);
+  }
+  return null;
+}
+
+/** Add calendar days to a date (not business days, for simplicity). */
+function addDays(base: Date, days: number): Date {
+  const d = new Date(base.getTime());
+  d.setDate(d.getDate() + days);
+  return d;
+}
+
+/** Format a date with time (e.g. "25 Oct 2026, 10:15 AM") */
+function formatDateTime(d: Date): string {
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+/** Format a date without time (e.g. "25 Oct 2026") */
+function formatDate(d: Date): string {
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+/**
+ * Derive what to show for each milestone:
+ *  - index 0 (confirmed): actual order creation timestamp
+ *  - completed steps beyond 0: estimated date computed from order base date
+ *    (these are approximations; real timestamps would need per-step Firestore fields)
+ *  - pending steps: null → caller shows "Awaiting update"
+ */
+function getMilestoneLabel(
+  stepIndex: number,
+  currentStepIndex: number,
+  orderDate: Date | null,
+): { text: string; isEstimate: boolean } {
+  if (!orderDate) {
+    return { text: 'Awaiting update', isEstimate: false };
+  }
+
+  const isDone = stepIndex <= currentStepIndex;
+
+  if (!isDone) {
+    // Step hasn't happened — no fabricated date
+    return { text: 'Awaiting update', isEstimate: false };
+  }
+
+  if (stepIndex === 0) {
+    // "Order Confirmed" always uses the actual createdAt with time
+    return { text: formatDateTime(orderDate), isEstimate: false };
+  }
+
+  // For completed steps past index 0: we don't have real per-step timestamps
+  // in Firestore, so we show an estimated date (clearly labelled) derived
+  // from the order base date + the configured offset.
+  const estimated = addDays(orderDate, MILESTONE_OFFSETS_DAYS[stepIndex] ?? stepIndex);
+  return { text: formatDate(estimated), isEstimate: true };
+}
 
 export default function OrderTrackingScreen() {
   const colors = useColors();
@@ -38,13 +123,22 @@ export default function OrderTrackingScreen() {
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
   const [loadingInvoice, setLoadingInvoice] = useState(false);
+  const [sharingInvoice, setSharingInvoice] = useState(false);
 
   const order = orders.find((o) => o.id === orderKey) ?? orders.find((o) => o.orderId === orderId);
   const currentStep = TIMELINE.findIndex((t) => t.key === (order?.status ?? 'confirmed'));
 
+  // Parse the order creation date once, handling all Firestore timestamp variants
+  const orderDate: Date | null = order ? parseOrderDate(order.createdAt) : null;
+
+  /**
+   * VIEW INVOICE — opens the generated PDF using the OS print/preview dialog.
+   * On Android this renders a full-screen PDF preview without opening the share sheet.
+   * On web it opens the invoice HTML in a new tab.
+   */
   const handleViewInvoice = async () => {
     if (!order) return;
-    
+
     setLoadingInvoice(true);
     try {
       const businessSettings = await fetchBusinessSettings();
@@ -57,50 +151,72 @@ export default function OrderTrackingScreen() {
       });
 
       if (Platform.OS === 'web') {
-        // For web, open in new window
+        // Web: open in new tab for direct viewing
         const printWindow = window.open('', '_blank');
         if (printWindow) {
           printWindow.document.write(invoiceHTML);
           printWindow.document.close();
         }
       } else {
-        // For mobile, use expo-print to generate PDF
-        const { uri } = await Print.printToFileAsync({ html: invoiceHTML });
-        if (await Sharing.isAvailableAsync()) {
-          await Sharing.shareAsync(uri, {
-            mimeType: 'application/pdf',
-            dialogTitle: `Invoice ${order.orderId}`,
-            UTI: 'com.adobe.pdf',
-          });
-        } else {
-          Alert.alert('Invoice Generated', 'Invoice has been saved but sharing is not available on this device.');
-        }
+        // Mobile: use Print.printAsync which opens the OS PDF preview/print dialog.
+        // This is a VIEW action — it does NOT open the share sheet.
+        await Print.printAsync({ html: invoiceHTML });
       }
-    } catch (error) {
-      console.error('Failed to generate invoice:', error);
-      Alert.alert('Error', 'Failed to generate invoice. Please try again.');
+    } catch (error: any) {
+      // iOS/Android may reject if the user dismisses the print dialog — that's fine
+      if (error?.message?.includes('cancelled') || error?.message?.includes('dismissed')) return;
+      console.error('[invoice] Failed to view invoice:', error);
+      Alert.alert('Error', 'Failed to open invoice. Please try again.');
     } finally {
       setLoadingInvoice(false);
     }
   };
 
+  /**
+   * SHARE INVOICE — generates a PDF file and opens the native share sheet.
+   * This is the ONLY path that triggers the Android share/send dialog.
+   */
   const handleShareInvoice = async () => {
     if (!order) return;
-    
+
+    setSharingInvoice(true);
     try {
       const businessSettings = await fetchBusinessSettings();
-      const invoiceText = generateInvoiceText({
+      const invoiceHTML = await generateInvoiceHTML({
         order,
         businessSettings,
         customerName: profile?.name,
+        customerEmail: profile?.email,
+        customerPhone: profile?.phone,
       });
 
-      await Share.share({
-        message: invoiceText,
-        title: `Invoice ${order.orderId}`,
-      });
+      if (Platform.OS === 'web') {
+        // Web fallback: share the page URL or prompt to print
+        Alert.alert('Share Invoice', 'Please use your browser\'s share or print function to share this invoice.');
+        return;
+      }
+
+      // Generate the PDF file
+      const { uri } = await Print.printToFileAsync({ html: invoiceHTML });
+
+      if (await Sharing.isAvailableAsync()) {
+        // Opens the native Android/iOS share sheet with the PDF
+        await Sharing.shareAsync(uri, {
+          mimeType: 'application/pdf',
+          dialogTitle: `Invoice ${order.orderId}`,
+          UTI: 'com.adobe.pdf',
+        });
+      } else {
+        Alert.alert(
+          'Sharing not available',
+          'Sharing is not supported on this device. The PDF has been generated but cannot be shared.',
+        );
+      }
     } catch (error) {
-      console.error('Failed to share invoice:', error);
+      console.error('[invoice] Failed to share invoice:', error);
+      Alert.alert('Error', 'Failed to share invoice. Please try again.');
+    } finally {
+      setSharingInvoice(false);
     }
   };
 
@@ -140,6 +256,7 @@ export default function OrderTrackingScreen() {
           {TIMELINE.map((step, i) => {
             const done = i <= currentStep;
             const isCurrent = i === currentStep;
+            const milestone = getMilestoneLabel(i, currentStep, orderDate);
             return (
               <View key={step.key} style={styles.timelineItem}>
                 <View style={styles.lineCol}>
@@ -163,7 +280,7 @@ export default function OrderTrackingScreen() {
                     )}
                   </View>
                   <Text style={[styles.stepDate, { color: colors.mutedForeground }]}>
-                    {done ? STATUS_DATES[i] : `Expected: ${STATUS_DATES[i]}`}
+                    {milestone.isEstimate ? `Est. ${milestone.text}` : milestone.text}
                   </Text>
                 </View>
               </View>
@@ -226,15 +343,16 @@ export default function OrderTrackingScreen() {
                 disabled={loadingInvoice}
               >
                 <Feather name={loadingInvoice ? 'loader' : 'file-text'} size={18} color="#fff" />
-                <Text style={styles.invoiceBtnText}>{loadingInvoice ? 'Generating...' : 'View Invoice'}</Text>
+                <Text style={styles.invoiceBtnText}>{loadingInvoice ? 'Opening...' : 'View Invoice'}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 activeOpacity={0.78}
                 style={[styles.invoiceBtn, styles.invoiceBtnSecondary, { borderColor: colors.border, borderRadius: colors.radius, backgroundColor: colors.card }]}
                 onPress={handleShareInvoice}
+                disabled={sharingInvoice}
               >
-                <Feather name="share-2" size={18} color={colors.primary} />
-                <Text style={[styles.invoiceBtnText, { color: colors.primary }]}>Share Invoice</Text>
+                <Feather name={sharingInvoice ? 'loader' : 'share-2'} size={18} color={colors.primary} />
+                <Text style={[styles.invoiceBtnText, { color: colors.primary }]}>{sharingInvoice ? 'Preparing...' : 'Share Invoice'}</Text>
               </TouchableOpacity>
             </View>
           </View>

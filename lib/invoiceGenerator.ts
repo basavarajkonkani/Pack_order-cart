@@ -36,13 +36,13 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
 
     return `
       <tr>
-        <td style="padding: 10px 6px; border-bottom: 1px solid #e5e7eb;">${index + 1}</td>
-        <td style="padding: 10px 6px; border-bottom: 1px solid #e5e7eb;">
+        <td>${index + 1}</td>
+        <td>
           <strong>${itemName}</strong>
-          ${itemSpec ? `<br><small style="color: #6b7280;">${itemSpec}</small>` : ''}
+          ${itemSpec ? `<br><small>${itemSpec}</small>` : ''}
         </td>
-        <td style="padding: 10px 6px; border-bottom: 1px solid #e5e7eb; text-align: center;">${item.quantity}</td>
-        <td style="padding: 10px 6px; border-bottom: 1px solid #e5e7eb; text-align: right; white-space: nowrap;">₹${item.price.toLocaleString('en-IN')}</td>
+        <td style="text-align: center;">${item.quantity}</td>
+        <td>₹${item.price.toLocaleString('en-IN')}</td>
       </tr>
     `;
   }).join('');
@@ -52,7 +52,7 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Tax Invoice - ${order.orderId}</title>
   <style>
     * {
@@ -66,7 +66,8 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       margin: 0;
       padding: 0;
       overflow-x: hidden;
-      -webkit-text-size-adjust: none;
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
     }
     body {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -74,9 +75,11 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       background: #ffffff;
       font-size: 13px;
       line-height: 1.5;
+      max-width: 100%;
     }
     .invoice {
       width: 100%;
+      max-width: 100%;
       background: white;
       overflow-x: hidden;
     }
@@ -94,28 +97,30 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       border-bottom: 2px solid #3b82f6;
     }
     .company-info h1 {
-      font-size: 20px;
+      font-size: 18px;
       color: #1f2937;
       margin-bottom: 4px;
       font-weight: 700;
+      word-wrap: break-word;
     }
     .company-info p {
-      font-size: 12px;
+      font-size: 11px;
       color: #6b7280;
       margin: 2px 0;
+      word-wrap: break-word;
     }
     .invoice-meta {
       text-align: left;
       margin-top: 8px;
     }
     .invoice-meta h2 {
-      font-size: 18px;
+      font-size: 16px;
       color: #3b82f6;
       margin-bottom: 6px;
       font-weight: 700;
     }
     .invoice-meta p {
-      font-size: 12px;
+      font-size: 11px;
       color: #6b7280;
       margin: 2px 0;
     }
@@ -132,7 +137,7 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       border: 1px solid #e5e7eb;
     }
     .party-box h3 {
-      font-size: 11px;
+      font-size: 10px;
       color: #6b7280;
       text-transform: uppercase;
       letter-spacing: 0.5px;
@@ -140,17 +145,18 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       font-weight: 600;
     }
     .party-box p {
-      font-size: 12px;
+      font-size: 11px;
       color: #1f2937;
       margin: 3px 0;
       word-wrap: break-word;
       overflow-wrap: break-word;
+      word-break: break-word;
     }
     .party-box .gstin {
       font-family: 'Courier New', monospace;
       font-weight: bold;
       color: #3b82f6;
-      font-size: 11px;
+      font-size: 10px;
       word-break: break-all;
       display: block;
     }
@@ -158,40 +164,70 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       width: 100%;
       border-collapse: collapse;
       margin-bottom: 14px;
-      font-size: 12px;
+      font-size: 11px;
+      table-layout: fixed;
     }
     th {
       background: #f3f4f6;
-      padding: 8px 6px;
+      padding: 6px 4px;
       text-align: left;
-      font-size: 11px;
+      font-size: 10px;
       color: #374151;
       text-transform: uppercase;
       letter-spacing: 0.3px;
       border-bottom: 2px solid #e5e7eb;
       font-weight: 600;
     }
-    th:last-child, td:last-child {
+    th:nth-child(1) {
+      width: 30px;
+    }
+    th:nth-child(2) {
+      width: auto;
+    }
+    th:nth-child(3) {
+      width: 50px;
+      text-align: center;
+    }
+    th:nth-child(4) {
+      width: 75px;
       text-align: right;
     }
     td {
-      padding: 8px 6px;
-      font-size: 12px;
+      padding: 6px 4px;
+      font-size: 11px;
       color: #1f2937;
       border-bottom: 1px solid #e5e7eb;
       word-wrap: break-word;
       overflow-wrap: break-word;
+      vertical-align: top;
+    }
+    td:nth-child(1) {
+      width: 30px;
+    }
+    td:nth-child(2) {
+      width: auto;
+    }
+    td:nth-child(3) {
+      width: 50px;
+      text-align: center;
+    }
+    td:nth-child(4) {
+      width: 75px;
+      text-align: right;
+      white-space: nowrap;
     }
     td strong {
       display: block;
       margin-bottom: 2px;
+      font-size: 11px;
     }
     td small {
-      font-size: 11px;
+      font-size: 10px;
       color: #6b7280;
       display: block;
       line-height: 1.3;
       margin-top: 2px;
+      word-break: break-word;
     }
     .totals {
       width: 100%;
@@ -201,7 +237,7 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       display: flex;
       justify-content: space-between;
       padding: 6px 0;
-      font-size: 13px;
+      font-size: 12px;
     }
     .totals-row.subtotal,
     .totals-row.gst {
@@ -213,14 +249,14 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       margin-bottom: 8px;
     }
     .totals-row.grand-total {
-      font-size: 15px;
+      font-size: 14px;
       font-weight: bold;
       color: #1f2937;
       padding-top: 8px;
     }
     .grand-total .amount {
       color: #3b82f6;
-      font-size: 18px;
+      font-size: 16px;
       font-weight: bold;
     }
     .footer {
@@ -229,7 +265,7 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
       border-top: 1px solid #e5e7eb;
       text-align: center;
       color: #6b7280;
-      font-size: 11px;
+      font-size: 10px;
     }
     .notes {
       margin-top: 14px;
@@ -241,8 +277,46 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
     .notes p {
       margin: 0;
       color: #92400e;
-      font-size: 11px;
+      font-size: 10px;
       line-height: 1.5;
+      word-wrap: break-word;
+    }
+    
+    @media screen and (max-width: 400px) {
+      body {
+        padding: 8px;
+        font-size: 12px;
+      }
+      .company-info h1 {
+        font-size: 16px;
+      }
+      .invoice-meta h2 {
+        font-size: 14px;
+      }
+      table {
+        font-size: 10px;
+      }
+      th, td {
+        padding: 5px 3px;
+      }
+      th:nth-child(1), td:nth-child(1) {
+        width: 25px;
+      }
+      th:nth-child(3), td:nth-child(3) {
+        width: 45px;
+      }
+      th:nth-child(4), td:nth-child(4) {
+        width: 70px;
+      }
+      .totals-row {
+        font-size: 11px;
+      }
+      .totals-row.grand-total {
+        font-size: 13px;
+      }
+      .grand-total .amount {
+        font-size: 15px;
+      }
     }
   </style>
 </head>
@@ -282,10 +356,10 @@ export async function generateInvoiceHTML(invoiceData: InvoiceData): Promise<str
     <table>
       <thead>
         <tr>
-          <th style="width: 35px;">#</th>
+          <th>#</th>
           <th>Item</th>
-          <th style="width: 65px; text-align: center;">Qty</th>
-          <th style="width: 90px;">Amount</th>
+          <th style="text-align: center;">Qty</th>
+          <th>Amount</th>
         </tr>
       </thead>
       <tbody>

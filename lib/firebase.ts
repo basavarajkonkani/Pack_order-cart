@@ -18,8 +18,11 @@ const firebaseConfig: FirebaseOptions = {
   projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || 'shop-cart-flow',
   storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET || 'shop-cart-flow.firebasestorage.app',
   messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '1057639253945',
-  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID || '1:1057639253945:web:50b72372c13fe74ba29868',
+  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID || '1:1057639253945:android:93c80ebc7efc96baa29868',
 };
+
+// Export for use by expo-firebase-recaptcha
+export { firebaseConfig };
 
 // DEBUG: Log all environment variables at startup
 console.log('[firebase] ========== FIREBASE CONFIG DEBUG START ==========');

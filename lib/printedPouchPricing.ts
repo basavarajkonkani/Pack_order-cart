@@ -10,7 +10,7 @@
  */
 
 import { doc, onSnapshot } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { getDb } from '@/lib/firebase';
 import type { Capacity } from '@/context/CartContext';
 
 // ---------------------------------------------------------------------------
@@ -118,7 +118,7 @@ function parseSnapshot(data: Record<string, unknown>): PrintedPouchPricing {
 function ensureSubscription() {
   if (unsubscribe) return;
 
-  const ref = doc(db, COLLECTION, DOC_ID);
+  const ref = doc(getDb(), COLLECTION, DOC_ID);
   unsubscribe = onSnapshot(
     ref,
     (snap) => {

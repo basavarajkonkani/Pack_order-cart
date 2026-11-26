@@ -11,8 +11,19 @@ import OrderStatusChip from '@/components/OrderStatusChip';
 import { useDashboardStats } from './useDashboardStats';
 import type { OrderStatus } from '@/types/firestore';
 
-function formatCurrency(value: number): string {
+function formatCurrency(value: number | undefined | null): string {
+  if (value == null || isNaN(value)) return '₹0';
   return `₹${value.toLocaleString('en-IN')}`;
+}
+
+function formatDate(value: unknown): string {
+  if (!value) return '—';
+  // Firestore Timestamp object
+  if (typeof value === 'object' && value !== null && 'toDate' in value) {
+    return (value as { toDate: () => Date }).toDate().toLocaleDateString('en-IN');
+  }
+  const d = new Date(value as string);
+  return isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-IN');
 }
 
 export default function DashboardPage() {
@@ -114,7 +125,7 @@ export default function DashboardPage() {
                 onClick={() => navigate(`/orders/${order.id}`)}
               >
                 <TableCell sx={{ fontWeight: 600 }}>{order.orderId}</TableCell>
-                <TableCell>{new Date(order.createdAt).toLocaleDateString('en-IN')}</TableCell>
+                <TableCell>{formatDate(order.createdAt)}</TableCell>
                 <TableCell>{order.items?.length ?? 0}</TableCell>
                 <TableCell>{formatCurrency(order.total)}</TableCell>
                 <TableCell>

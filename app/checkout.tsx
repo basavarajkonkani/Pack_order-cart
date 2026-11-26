@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -21,8 +22,12 @@ import { fetchBusinessSettings } from '@/lib/businessSettings';
 
 type PaymentMethod = 'upi' | 'bank' | 'credit';
 
+// Razorpay payment page — opened when the buyer selects UPI and places the order.
+const RAZORPAY_PAYMENT_LINK =
+  process.env.EXPO_PUBLIC_RAZORPAY_PAYMENT_LINK || 'https://razorpay.me/@jeydsolutions8019';
+
 const PAYMENT_OPTIONS: { value: PaymentMethod; label: string; sub: string; icon: string }[] = [
-  { value: 'upi', label: 'UPI / QR', sub: 'Instant payment via UPI apps', icon: 'smartphone' },
+  { value: 'upi', label: 'UPI / QR', sub: 'Pay via Razorpay UPI link', icon: 'smartphone' },
   { value: 'bank', label: 'Bank Transfer', sub: 'NEFT / RTGS / IMPS', icon: 'credit-card' },
   { value: 'credit', label: 'Credit Terms', sub: 'For existing customers', icon: 'file-text' },
 ];
@@ -50,16 +55,25 @@ export default function CheckoutScreen() {
     });
   }, []);
 
-  // Checkout requires a verified mobile number first.
-  // Skip the OTP redirect if the user is already authenticated (not anonymous)
-  // or has a verified phone number saved on their Firestore profile.
-  // Guard: skip while auth/profile is loading — profile?.phone is null during
-  // loading even for verified users, which would incorrectly send them back to
-  // verify-mobile after reopening the app.
+  // Checkout requires a verified mobile number.
+  // A user is considered verified if:
+  //   a) They are not a guest (web SDK user is non-anonymous), OR
+  //   b) Their Firestore profile has a phone number saved (they verified in a previous session), OR
+  //   c) The phone param was passed from verify-mobile in this navigation (just verified now).
+  //
+  // We do NOT redirect if the profile is still loading — profile?.phone is null
+  // during loading even for verified users, which would incorrectly send them
+  // back to verify-mobile on every navigation.
+  //
+  // We also do NOT redirect if profile?.phone is set, regardless of isGuest.
+  // This covers the case where the web SDK session is still anonymous (bridge
+  // timing) but the user already verified in a previous order — their phone is
+  // on their Firestore profile and that is sufficient proof.
   useEffect(() => {
     if (authLoading) return;
-    const alreadyVerified = !isGuest || !!profile?.phone;
-    if (!phone && !alreadyVerified) {
+    const hasVerifiedPhone = !!profile?.phone || !!phone;
+    const isAuthenticated = !isGuest;
+    if (!hasVerifiedPhone && !isAuthenticated) {
       router.replace('/verify-mobile');
     }
   }, [phone, isGuest, profile?.phone, authLoading]);
@@ -126,7 +140,7 @@ export default function CheckoutScreen() {
 
       const order = await placeOrder(address, gstNumber, payment);
       setLoading(false);
-      router.replace({ pathname: '/order-success', params: { orderId: order.orderId, orderKey: order.id } });
+      router.replace({ pathname: '/order-success', params: { orderId: order.orderId, orderKey: order.id, paymentMethod: payment } });
     } catch (err: any) {
       console.error('[checkout] Failed to place order:', err);
       setLoading(false);
@@ -272,6 +286,23 @@ export default function CheckoutScreen() {
               </TouchableOpacity>
             );
           })}
+
+          {/* Razorpay UPI quick-pay banner — shown only when UPI is selected */}
+          {payment === 'upi' && (
+            <TouchableOpacity
+              activeOpacity={0.8}
+              style={[styles.razorpayBanner, { backgroundColor: colors.primary + '0D', borderColor: colors.primary + '40', borderRadius: 10 }]}
+              onPress={() => Linking.openURL(RAZORPAY_PAYMENT_LINK)}
+            >
+              <Feather name="external-link" size={15} color={colors.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.razorpayBannerTitle, { color: colors.primary }]}>Pay via Razorpay</Text>
+                <Text style={[styles.razorpayBannerSub, { color: colors.mutedForeground }]}>
+                  Tap to open the payment page and complete payment
+                </Text>
+              </View>
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* Order Summary */}
@@ -348,4 +379,7 @@ const styles = StyleSheet.create({
   gstNote: { flexDirection: 'row', alignItems: 'center', gap: 6, padding: 10, marginTop: 4 },
   gstNoteText: { fontSize: 11, fontFamily: 'Inter_400Regular' },
   footer: { padding: 16, borderTopWidth: 1 },
+  razorpayBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderWidth: 1, marginTop: 2 },
+  razorpayBannerTitle: { fontSize: 13, fontFamily: 'Inter_600SemiBold' },
+  razorpayBannerSub: { fontSize: 11, fontFamily: 'Inter_400Regular', marginTop: 2 },
 });

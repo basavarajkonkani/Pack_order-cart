@@ -13,6 +13,48 @@ export const productColorSchema = z.object({
   available: z.boolean(),
 });
 
+// ---------------------------------------------------------------------------
+// Delivery Information — per-product. Stored on the same product doc.
+// ---------------------------------------------------------------------------
+
+const customDeliveryDurationSchema = z.object({
+  value: z.coerce.number().int().positive('Duration must be greater than 0'),
+  unit: z.enum(['minutes', 'hours', 'days']),
+});
+
+const deliveryInformationSchema = z
+  .object({
+    enabled: z.boolean(),
+    option: z.enum([
+      'within_60_minutes',
+      'within_24_hours',
+      'within_7_days',
+      'within_15_days',
+      'within_20_days',
+      'custom',
+    ]),
+    description: z.string().trim().optional(),
+    customDuration: customDeliveryDurationSchema.optional(),
+  })
+  .refine((d) => d.option !== 'custom' || !!d.customDuration, {
+    message: 'Custom delivery duration is required',
+    path: ['customDuration'],
+  });
+
+// ---------------------------------------------------------------------------
+// Printing Type / Product Description — per-product.
+// ---------------------------------------------------------------------------
+
+const printingDescriptionSchema = z
+  .object({
+    type: z.enum(['plain_pouches', 'custom_printed', 'other']),
+    customText: z.string().trim().optional(),
+  })
+  .refine((p) => p.type !== 'other' || (!!p.customText && p.customText.trim().length >= 2), {
+    message: 'Custom description is required (min 2 characters)',
+    path: ['customText'],
+  });
+
 export const productFormSchema = z.object({
   name: z.string().trim().min(2, 'Product name is required'),
   desc: z.string().trim().min(10, 'Description should be at least 10 characters'),
@@ -28,6 +70,8 @@ export const productFormSchema = z.object({
   visible: z.boolean(),
   sizes: z.array(stockSizeSchema).min(1, 'Add at least one size/price tier'),
   colors: z.array(productColorSchema).optional(),
+  delivery: deliveryInformationSchema,
+  printing: printingDescriptionSchema,
 });
 
 /** Raw shape as entered in form fields (before zod's coerce.number() runs). */
@@ -50,4 +94,14 @@ export const emptyProductForm: ProductFormInput = {
   visible: true,
   sizes: [{ code: '', label: '', weight: '', pricePerPiece: 0 }],
   colors: [],
+  delivery: {
+    enabled: true,
+    option: 'within_24_hours',
+    description: '',
+    customDuration: { value: 1, unit: 'days' },
+  },
+  printing: {
+    type: 'plain_pouches',
+    customText: '',
+  },
 };

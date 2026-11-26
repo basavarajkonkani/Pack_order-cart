@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AppState,
   KeyboardAvoidingView,
   Platform,
   StyleSheet,
@@ -19,7 +20,6 @@ import * as Haptics from 'expo-haptics';
 
 const RESEND_SECONDS = 30;
 const OTP_LENGTH = 6;
-const OTP_VALIDITY_MINUTES = 5; // Firebase OTPs typically expire after 5 minutes
 
 type Step = 'phone' | 'otp';
 
@@ -30,7 +30,7 @@ const noWebOutline = Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) :
 export default function VerifyMobileScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { sendPhoneOtp, verifyPhoneOtp, phoneAuthAvailable } = useAuth();
+  const { sendPhoneOtp, verifyPhoneOtp, phoneAuthAvailable, isGuest, profile, loading } = useAuth();
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
 
@@ -45,8 +45,9 @@ export default function VerifyMobileScreen() {
   const [verifying, setVerifying] = useState(false);
   const [resendTimer, setResendTimer] = useState(0);
   const [verificationId, setVerificationId] = useState('');
-  const [otpSentAt, setOtpSentAt] = useState<number>(0); // Track when OTP was sent
+  const [deviceVerificationNotice, setDeviceVerificationNotice] = useState('');
   const otpInputRef = useRef<TextInput>(null);
+  const wentToBackgroundDuringSend = useRef(false);
 
   useEffect(() => {
     if (resendTimer <= 0) return;
@@ -54,12 +55,47 @@ export default function VerifyMobileScreen() {
     return () => clearTimeout(t);
   }, [resendTimer]);
 
+  // Safety net: if an already-verified user lands on this screen (e.g. via
+  // back navigation or deep link), redirect them straight to checkout.
+  // A user is verified if they are non-anonymous OR have a phone on their profile.
+  useEffect(() => {
+    if (loading) return;
+    const hasVerifiedPhone = !!profile?.phone;
+    const isAuthenticated = !isGuest;
+    if (hasVerifiedPhone || isAuthenticated) {
+      router.replace({
+        pathname: '/checkout',
+        params: { phone: profile?.phone ?? '' },
+      });
+    }
+  }, [loading, isGuest, profile?.phone]);
+
+  // Detect when the app goes to the background during OTP sending. On Android,
+  // Firebase opens a reCAPTCHA challenge in a Chrome Custom Tab (browser) when
+  // silent app verification (Play Integrity) is unavailable. When the user
+  // completes the challenge and returns to the app, show a reassuring message
+  // so they know the OTP is still being sent.
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const subscription = AppState.addEventListener('change', (nextAppState) => {
+      if (nextAppState === 'background' && sending) {
+        wentToBackgroundDuringSend.current = true;
+      }
+      if (nextAppState === 'active' && wentToBackgroundDuringSend.current && sending) {
+        wentToBackgroundDuringSend.current = false;
+        setDeviceVerificationNotice('Device verification complete. Sending OTP…');
+      }
+    });
+    return () => subscription.remove();
+  }, [sending]);
+
   const isPhoneValid = /^[6-9]\d{9}$/.test(phone);
   const isOtpValid = otp.length === OTP_LENGTH;
 
   const handlePhoneChange = (text: string) => {
     setPhone(text.replace(/[^0-9]/g, '').slice(0, 10));
     setError('');
+    setDeviceVerificationNotice('');
   };
 
   const handleOtpChange = (text: string) => {
@@ -68,21 +104,40 @@ export default function VerifyMobileScreen() {
   };
 
   const requestOtp = async (): Promise<boolean> => {
+    console.log('[verify-mobile] ── STEP 1: requestOtp() called ──────────────────────');
+    console.log('[verify-mobile] Phone (raw state):', phone);
+    console.log('[verify-mobile] Platform:', Platform.OS);
+    
     setSending(true);
     setError('');
     setNotice('');
+    setDeviceVerificationNotice('');
+    wentToBackgroundDuringSend.current = false;
     try {
-      const id = await sendPhoneOtp(phone);
-      setVerificationId(id);
-      setOtpSentAt(Date.now()); // Track when OTP was sent
+      console.log('[verify-mobile] STEP 1a: Calling sendPhoneOtp() →');
+      const verificationId = await sendPhoneOtp(phone);
+      console.log('[verify-mobile] STEP 1b: sendPhoneOtp() returned ✅');
+      console.log('[verify-mobile] verificationId received (truthy):', !!verificationId);
+      console.log('[verify-mobile] verificationId length:', verificationId?.length);
+      
+      setVerificationId(verificationId);
+      console.log('[verify-mobile] STEP 1c: verificationId stored in useState ✅');
       setResendTimer(RESEND_SECONDS);
       setOtp('');
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
+      console.log('[verify-mobile] STEP 1 COMPLETE: OTP sent, moving to OTP entry screen');
       return true;
-    } catch (err) {
-      setError(phoneAuthErrorMessage(err));
+    } catch (err: any) {
+      console.error('[verify-mobile] STEP 1 FAILED ❌');
+      console.error('[verify-mobile] Error object:', err);
+      console.error('[verify-mobile] Error code:', err?.code);
+      console.error('[verify-mobile] Error message:', err?.message);
+      
+      const errorMsg = phoneAuthErrorMessage(err);
+      setError(errorMsg);
+      
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       }
@@ -93,21 +148,34 @@ export default function VerifyMobileScreen() {
   };
 
   const handleSendOtp = async () => {
+    console.log('[verify-mobile] Send OTP requested');
+    
     if (!isPhoneValid) {
       setError('Enter a valid 10-digit mobile number');
       return;
     }
-    if (!phoneAuthAvailable) {
-      setError('Phone verification is only available on the web version of this app.');
-      return;
+    
+    const success = await requestOtp();
+    if (success) {
+      setStep('otp');
     }
-    if (await requestOtp()) setStep('otp');
   };
 
   const handleResend = async () => {
     if (resendTimer > 0 || sending) return;
     if (Platform.OS !== 'web') Haptics.selectionAsync();
-    if (await requestOtp()) otpInputRef.current?.focus();
+    
+    console.log('[verify-mobile] Resend OTP requested');
+    
+    // Clear old session before requesting new one
+    setVerificationId('');
+    setOtp('');
+    setError('');
+    
+    if (await requestOtp()) {
+      console.log('[verify-mobile] Fresh OTP received');
+      otpInputRef.current?.focus();
+    }
   };
 
   const handleVerify = async () => {
@@ -116,72 +184,63 @@ export default function VerifyMobileScreen() {
       return;
     }
     
-    // Check if we have a valid verificationId
-    if (!verificationId) {
-      setError('Verification session expired. Please request a new OTP.');
-      return;
-    }
-    
     setVerifying(true);
     setError('');
     setNotice('');
     
     try {
-      // Firebase verifies the code server-side and, where possible, links the
-      // number onto the existing guest account so the cart and past orders
-      // survive the upgrade.
+      console.log('[verify-mobile] ── STEP 2: handleVerify() called ─────────────────');
+      console.log('[verify-mobile] OTP entered length:', otp.length);
+      console.log('[verify-mobile] verificationId in state (truthy):', !!verificationId);
+      console.log('[verify-mobile] verificationId length in state:', verificationId?.length);
+      
+      if (!verificationId || verificationId.trim() === '') {
+        console.error('[verify-mobile] STEP 2 BLOCKED: verificationId is empty — throwing early');
+        throw {
+          code: 'auth/invalid-verification-id',
+          message: 'Verification session not found. Please request a new OTP.'
+        };
+      }
+      
+      console.log('[verify-mobile] STEP 2a: verificationId present, calling verifyPhoneOtp() →');
       const { preservedGuestData } = await verifyPhoneOtp(verificationId, otp, phone);
+      console.log('[verify-mobile] STEP 2b: verifyPhoneOtp() returned ✅');
+      console.log('[verify-mobile] preservedGuestData:', preservedGuestData);
 
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
 
       if (!preservedGuestData) {
-        // The number already had an account, so we signed into it instead.
-        // Firebase cannot merge accounts, so the guest cart is gone — say so
-        // rather than letting the buyer discover an empty cart at checkout.
         setNotice(
           'Welcome back. We signed you in to your existing account, so items added as a guest are not carried over.'
         );
       }
 
-      // Small delay to ensure Firebase auth state is updated
+      console.log('[verify-mobile] STEP 2c: Navigating to /checkout');
       await new Promise(resolve => setTimeout(resolve, 500));
-      
       router.replace({ pathname: '/checkout', params: { phone } });
+      console.log('[verify-mobile] STEP 2 COMPLETE ✅');
     } catch (err: any) {
       const errorCode = err?.code || '';
-      const errorMsg = phoneAuthErrorMessage(err);
       
-      console.error('[verify-mobile] OTP verification failed:', {
-        code: errorCode,
-        message: err?.message,
-        fullError: err
-      });
+      console.error('[verify-mobile] STEP 2 FAILED ❌');
+      console.error('[verify-mobile] Error object:', err);
+      console.error('[verify-mobile] Error code:', errorCode);
+      console.error('[verify-mobile] Error message:', err?.message);
       
-      // Special handling for "account exists" errors
-      if (errorCode === 'auth/account-exists-with-different-credential' || 
-          errorCode === 'auth/credential-already-in-use' ||
-          errorCode === 'auth/phone-number-already-registered') {
-        setError(errorMsg);
-        // Clear the OTP and verification ID so user must request a new OTP
-        setVerificationId('');
-        setOtpSentAt(0);
-        setOtp('');
-        // Optionally send them back to the phone entry screen
-        // setStep('phone');
-        return;
-      }
+      const userMsg = phoneAuthErrorMessage(err);
+      console.log('[verify-mobile] User-facing message:', userMsg);
+      setError(userMsg);
       
-      setError(errorMsg);
-      
-      // If the error is code-expired or session-expired, clear the verificationId
-      // so the user must request a new OTP
       if (errorCode === 'auth/code-expired' || 
           errorCode === 'auth/session-expired' || 
+          errorCode === 'auth/invalid-verification-code' ||
           errorCode === 'auth/invalid-verification-id') {
+        console.log('[verify-mobile] Clearing verificationId from state — user must resend OTP');
         setVerificationId('');
-        setOtpSentAt(0);
+      } else if (errorCode === 'auth/too-many-requests') {
+        console.log('[verify-mobile] Rate limited — keeping session alive for retry');
       }
       
       if (Platform.OS !== 'web') {
@@ -249,7 +308,7 @@ export default function VerifyMobileScreen() {
                 onChangeText={handlePhoneChange}
                 onFocus={() => setPhoneFocused(true)}
                 onBlur={() => setPhoneFocused(false)}
-                placeholder="9876543210"
+                placeholder=""
                 placeholderTextColor={colors.mutedForeground}
                 keyboardType="number-pad"
                 maxLength={10}
@@ -283,6 +342,15 @@ export default function VerifyMobileScreen() {
               disabled={!isPhoneValid}
               variant="success"
             />
+
+            {deviceVerificationNotice ? (
+              <View style={[styles.infoBox, { backgroundColor: colors.secondary, borderRadius: 10 }]}>
+                <Feather name="check-circle" size={14} color={colors.primary} />
+                <Text style={[styles.infoText, { color: colors.mutedForeground }]}>
+                  {deviceVerificationNotice}
+                </Text>
+              </View>
+            ) : null}
 
             <View style={[styles.secureBox, { backgroundColor: colors.card, borderColor: colors.border, borderRadius: 10 }]}>
               <Feather name="shield" size={14} color={colors.mutedForeground} />
@@ -344,6 +412,8 @@ export default function VerifyMobileScreen() {
                 maxLength={OTP_LENGTH}
                 autoFocus
                 caretHidden
+                autoComplete="sms-otp"
+                textContentType="oneTimeCode"
               />
             </TouchableOpacity>
 
@@ -361,7 +431,7 @@ export default function VerifyMobileScreen() {
               <View style={[styles.infoBox, { backgroundColor: colors.secondary, borderRadius: 10 }]}>
                 <Feather name="info" size={14} color={colors.primary} />
                 <Text style={[styles.infoText, { color: colors.mutedForeground }]}>
-                  The OTP arrives by SMS and is valid for a few minutes
+                  The OTP is valid for a few minutes
                 </Text>
               </View>
             )}
@@ -374,6 +444,14 @@ export default function VerifyMobileScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
+            {resendTimer === 0 && (
+              <View style={[styles.infoBox, { backgroundColor: colors.secondary, borderRadius: 10, marginTop: 2 }]}>
+                <Feather name="info" size={14} color={colors.mutedForeground} />
+                <Text style={[styles.infoText, { color: colors.mutedForeground }]}>
+                  If the OTP keeps not arriving, verify your number is correct. DND-registered numbers may block automated SMS. Try resending after a few minutes.
+                </Text>
+              </View>
+            )}
 
             <View style={styles.spacer} />
 

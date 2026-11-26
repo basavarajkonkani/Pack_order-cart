@@ -21,8 +21,18 @@ import OrderStatusChip from '@/components/OrderStatusChip';
 import { ORDER_STATUS_OPTIONS, ORDER_STATUS_CONFIG } from '@/components/orderStatusConfig';
 import type { OrderStatus } from '@/types/firestore';
 
-function formatCurrency(value: number): string {
+function formatCurrency(value: number | undefined | null): string {
+  if (value == null || isNaN(value)) return '₹0';
   return `₹${value.toLocaleString('en-IN')}`;
+}
+
+function formatDate(value: unknown): string {
+  if (!value) return '—';
+  if (typeof value === 'object' && value !== null && 'toDate' in value) {
+    return (value as { toDate: () => Date }).toDate().toLocaleDateString('en-IN');
+  }
+  const d = new Date(value as string);
+  return isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-IN');
 }
 
 export default function OrdersListPage() {
@@ -125,7 +135,7 @@ export default function OrdersListPage() {
                       <Typography variant="body2" color="text.secondary">—</Typography>
                     )}
                   </TableCell>
-                  <TableCell>{new Date(order.createdAt).toLocaleDateString('en-IN')}</TableCell>
+                  <TableCell>{formatDate(order.createdAt)}</TableCell>
                   <TableCell>{order.items?.length ?? 0}</TableCell>
                   <TableCell>{formatCurrency(order.total)}</TableCell>
                   <TableCell>{order.paymentMethod}</TableCell>

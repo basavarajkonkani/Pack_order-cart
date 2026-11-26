@@ -1,17 +1,21 @@
 import React, { useEffect, useRef } from 'react';
-import { Animated, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Animated, Linking, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useColors } from '@/hooks/useColors';
 import { Feather } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 
+const RAZORPAY_PAYMENT_LINK =
+  process.env.EXPO_PUBLIC_RAZORPAY_PAYMENT_LINK || 'https://razorpay.me/@jeydsolutions8019';
+
 export default function OrderSuccessScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { orderId, orderKey } = useLocalSearchParams<{ orderId: string; orderKey: string }>();
+  const { orderId, orderKey, paymentMethod } = useLocalSearchParams<{ orderId: string; orderKey: string; paymentMethod?: string }>();
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
   const topPad = Platform.OS === 'web' ? 67 : insets.top;
+  const isUpi = paymentMethod === 'upi';
 
   const scaleAnim = useRef(new Animated.Value(0)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -28,7 +32,7 @@ export default function OrderSuccessScreen() {
 
   const INFO = [
     { icon: 'mail', text: 'Confirmation email sent' },
-    { icon: 'message-circle', text: 'WhatsApp notification sent' },
+    { icon: 'message-square', text: 'SMS notification will be sent' },
     { icon: 'clock', text: 'Expected delivery: 12–15 days' },
   ];
 
@@ -49,7 +53,7 @@ export default function OrderSuccessScreen() {
           <Text style={[styles.successTitle, { color: colors.foreground }]}>Order Placed Successfully!</Text>
           {orderId ? <Text style={[styles.orderIdText, { color: colors.primary }]}>Order ID: {orderId}</Text> : null}
           <Text style={[styles.desc, { color: colors.mutedForeground }]}>
-            We will send the order details to your email & WhatsApp.
+          We will send the order details to your email & SMS.
           </Text>
         </Animated.View>
 
@@ -64,6 +68,18 @@ export default function OrderSuccessScreen() {
       </ScrollView>
 
       <Animated.View style={[styles.buttons, { opacity: fadeAnim, paddingBottom: bottomPad + 16, borderTopColor: colors.border, backgroundColor: colors.background }]}>
+        {/* For UPI orders: show a prominent "Complete Payment" button that opens Razorpay */}
+        {isUpi && (
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.razorpayBtn, { backgroundColor: '#072654', borderRadius: colors.radius }]}
+            onPress={() => Linking.openURL(RAZORPAY_PAYMENT_LINK)}
+          >
+            <Feather name="external-link" size={18} color="#fff" />
+            <Text style={styles.razorpayBtnText}>Complete Payment via Razorpay</Text>
+          </TouchableOpacity>
+        )}
+
         <TouchableOpacity
           activeOpacity={0.85}
           style={[styles.primaryBtn, { backgroundColor: colors.primary, borderRadius: colors.radius }]}
@@ -102,4 +118,6 @@ const styles = StyleSheet.create({
   primaryBtnText: { color: '#fff', fontSize: 16, fontFamily: 'Inter_600SemiBold' },
   secondaryBtn: { height: 48, alignItems: 'center', justifyContent: 'center', borderWidth: 1 },
   secondaryBtnText: { fontSize: 15, fontFamily: 'Inter_600SemiBold' },
+  razorpayBtn: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, height: 52 },
+  razorpayBtnText: { color: '#fff', fontSize: 15, fontFamily: 'Inter_600SemiBold' },
 });

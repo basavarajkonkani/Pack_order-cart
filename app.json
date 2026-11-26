@@ -23,7 +23,7 @@
     },
     "android": {
       "package": "com.pacmonk.app",
-      "versionCode": 25,
+      "versionCode": 29,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
         "backgroundColor": "#F3FAF5"

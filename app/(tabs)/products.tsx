@@ -20,7 +20,8 @@ export default function ProductsScreen() {
   const { q, categoryId } = useLocalSearchParams<{ q?: string; categoryId?: string }>();
   const topPad = Platform.OS === 'web' ? 8 : insets.top + 8;
   const [search, setSearch] = useState(q ?? '');
-  const [selectedFilter, setSelectedFilter] = useState<string>('all');
+  // Initialize selectedFilter based on URL categoryId, if provided
+  const [selectedFilter, setSelectedFilter] = useState<string>(categoryId ?? 'all');
 
   const { data: products = [] } = useQuery({
     queryKey: ['products'],
@@ -34,21 +35,20 @@ export default function ProductsScreen() {
     if (q) setSearch(q);
   }, [q]);
 
+  // Update selectedFilter when categoryId changes from URL
+  useEffect(() => {
+    if (categoryId) {
+      setSelectedFilter(categoryId);
+    }
+  }, [categoryId]);
+
   const filteredProducts = useMemo(() => {
     let filtered = products;
     
-    // Filter by URL categoryId if provided (takes precedence)
-    if (categoryId) {
+    // Filter by selected filter only if not 'all'
+    if (selectedFilter !== 'all') {
       filtered = filtered.filter((p) => {
         const productCategoryId = (p as any).categoryId;
-        return productCategoryId === categoryId;
-      });
-    }
-    // Filter by selected category filter (only if not 'all' and no URL categoryId)
-    else if (selectedFilter !== 'all') {
-      filtered = filtered.filter((p) => {
-        const productCategoryId = (p as any).categoryId;
-        // Only show products that match the selected category
         return productCategoryId === selectedFilter;
       });
     }
@@ -73,7 +73,7 @@ export default function ProductsScreen() {
     });
     
     return filtered;
-  }, [search, products, categoryId, selectedFilter]);
+  }, [search, products, selectedFilter]);
 
   return (
     <View style={[styles.root, { backgroundColor: colors.background }]}>
@@ -148,6 +148,10 @@ export default function ProductsScreen() {
             onPress={() => {
               if (Platform.OS !== 'web') Haptics.selectionAsync();
               setSelectedFilter('all');
+              // If categoryId was in URL, navigate to remove it
+              if (categoryId) {
+                router.push('/(tabs)/products');
+              }
             }}
           >
             <Text

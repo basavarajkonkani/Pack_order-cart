@@ -1,5 +1,5 @@
 import { doc, getDoc } from 'firebase/firestore';
-import { db } from './firebase';
+import { getDb } from './firebase';
 
 export interface BusinessSettings {
   gstin: string;
@@ -21,7 +21,7 @@ export async function fetchBusinessSettings(): Promise<BusinessSettings> {
   if (cachedSettings) return cachedSettings;
   
   try {
-    const snap = await getDoc(doc(db, BUSINESS_SETTINGS_COLLECTION, BUSINESS_DOC_ID));
+    const snap = await getDoc(doc(getDb(), BUSINESS_SETTINGS_COLLECTION, BUSINESS_DOC_ID));
     if (snap.exists()) {
       cachedSettings = snap.data() as BusinessSettings;
       return cachedSettings;

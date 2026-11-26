@@ -54,7 +54,7 @@ export default function OrdersScreen() {
             <TouchableOpacity
               activeOpacity={0.82}
               style={[styles.emptyBtn, { backgroundColor: colors.primary, borderRadius: colors.radius }]}
-              onPress={() => router.push('/configure/pouch-type')}
+              onPress={() => router.push('/(tabs)/products')}
             >
               <Text style={styles.emptyBtnText}>Place Your First Order</Text>
             </TouchableOpacity>

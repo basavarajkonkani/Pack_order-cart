@@ -12,12 +12,14 @@ import { Feather } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useCart, getItemTitle, getItemSpec } from '@/context/CartContext';
+import { useAuth } from '@/context/AuthContext';
 import * as Haptics from 'expo-haptics';
 
 export default function CartScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { cart, removeFromCart, updateQuantity, cartTotal } = useCart();
+  const { isGuest, profile } = useAuth();
   const topPad = Platform.OS === 'web' ? 8 : insets.top + 8;
 
   const handleRemove = (id: string) => {
@@ -171,7 +173,24 @@ export default function CartScreen() {
                 styles.checkoutBtn,
                 { backgroundColor: colors.primary, borderRadius: colors.radius },
               ]}
-              onPress={() => router.push('/verify-mobile')}
+              onPress={() => {
+                // Skip the OTP screen if the user has a verified phone on their
+                // Firestore profile, or is non-anonymous (web SDK bridged).
+                // profile?.phone is the most reliable signal — it is written
+                // to Firestore after every successful OTP and persists across
+                // navigations, unlike isGuest which depends on the web SDK
+                // session being correctly bridged.
+                const hasVerifiedPhone = !!profile?.phone;
+                const isAuthenticated = !isGuest;
+                if (hasVerifiedPhone || isAuthenticated) {
+                  router.push({
+                    pathname: '/checkout',
+                    params: { phone: profile?.phone ?? '' },
+                  });
+                } else {
+                  router.push('/verify-mobile');
+                }
+              }}
             >
               <Text style={styles.checkoutBtnText}>Proceed to Checkout</Text>
               <Feather name="arrow-right" size={18} color="#fff" />

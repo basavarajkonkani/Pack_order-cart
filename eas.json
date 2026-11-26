@@ -4,6 +4,22 @@
     "appVersionSource": "local"
   },
   "build": {
+    "otpdebug": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk",
+        "gradleCommand": ":app:assembleRelease"
+      },
+      "env": {
+        "APP_VARIANT": "otpdebug",
+        "EXPO_PUBLIC_FIREBASE_API_KEY": "AIzaSyC_DmiuXitov-2G4A--eXfZ60AodttXAv0",
+        "EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN": "shop-cart-flow.firebaseapp.com",
+        "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "shop-cart-flow",
+        "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "shop-cart-flow.firebasestorage.app",
+        "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "1057639253945",
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:1057639253945:android:56a398199e8230b4a29868"
+      }
+    },
     "development": {
       "developmentClient": true,
       "distribution": "internal",
@@ -16,7 +32,7 @@
         "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "shop-cart-flow",
         "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "shop-cart-flow.firebasestorage.app",
         "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "1057639253945",
-        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:1057639253945:web:50b72372c13fe74ba29868"
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:1057639253945:android:93c80ebc7efc96baa29868"
       }
     },
     "preview": {
@@ -30,7 +46,7 @@
         "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "shop-cart-flow",
         "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "shop-cart-flow.firebasestorage.app",
         "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "1057639253945",
-        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:1057639253945:web:50b72372c13fe74ba29868"
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:1057639253945:android:93c80ebc7efc96baa29868"
       }
     },
     "production": {
@@ -44,7 +60,7 @@
         "EXPO_PUBLIC_FIREBASE_PROJECT_ID": "shop-cart-flow",
         "EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET": "shop-cart-flow.firebasestorage.app",
         "EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID": "1057639253945",
-        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:1057639253945:web:50b72372c13fe74ba29868"
+        "EXPO_PUBLIC_FIREBASE_APP_ID": "1:1057639253945:android:93c80ebc7efc96baa29868"
       }
     }
   },

@@ -3,6 +3,7 @@ import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { getFirestore } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 import { getStorage } from 'firebase/storage';
+import { getFunctions } from 'firebase/functions';
 
 const firebaseConfig: FirebaseOptions = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -49,12 +50,24 @@ if (appCheckSiteKey) {
     // Already initialized (HMR) or the key is malformed — never block app boot.
     console.warn('[firebase] App Check initialization skipped:', err);
   }
-} else if (import.meta.env.PROD) {
-  console.warn(
-    '[firebase] VITE_RECAPTCHA_SITE_KEY is not set — this production build has no App Check protection.'
-  );
+} else {
+  // Suppress the App Check warning in development since it's optional during dev
+  if (import.meta.env.PROD) {
+    console.warn(
+      '[firebase] VITE_RECAPTCHA_SITE_KEY is not set — this production build has no App Check protection.'
+    );
+  }
 }
 
 export const db = getFirestore(firebaseApp);
 export const auth = getAuth(firebaseApp);
 export const storage = getStorage(firebaseApp);
+
+// Initialize Firebase Functions with emulator support for local development
+export const functions = getFunctions(firebaseApp);
+
+// Connect to local emulator in development if needed
+// Uncomment to use Firebase Functions emulator locally:
+// if (import.meta.env.DEV) {
+//   connectFunctionsEmulator(functions, 'localhost', 5001);
+// }

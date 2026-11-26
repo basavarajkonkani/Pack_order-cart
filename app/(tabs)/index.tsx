@@ -69,9 +69,9 @@ const VALUE_PROPS = [
 
 /**
  * Determines where tapping a category tile navigates.
- * - Stock categories (bopp-bags, standup-pouches, kraft-pouches) → stock catalog filtered by category
+ * - Stock categories (bopp-bags, standup-pouches, kraft-pouches, wooden, etc.) → stock catalog filtered by category
  * - "plain" id → stock catalog (all products, legacy support)
- * - anything else → configure wizard with the id passed as `preset`
+ * - Printed/Kraft/Custom (configure wizard items) → configure wizard with the id passed as `preset`
  */
 function getCategoryTarget(cat: AppCategory) {
   const lowerName = cat.name.toLowerCase();
@@ -82,11 +82,15 @@ function getCategoryTarget(cat: AppCategory) {
     cat.id === 'standup-pouches' ||
     cat.id === 'kraft-pouches' ||
     cat.id === 'container' ||
+    cat.id === 'wooden' ||
+    cat.id === 'wooden-cutlery' ||
     lowerName.includes('bopp') || 
     lowerName.includes('standup') || 
     lowerName.includes('standy') || 
     lowerName.includes('kraft') || 
     lowerName.includes('container') ||
+    lowerName.includes('wooden') ||
+    lowerName.includes('cutlery') ||
     lowerName.includes('center') ||
     lowerName.includes('seal') ||
     lowerDesc.includes('stock') ||

@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import { ImageSourcePropType } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { collection, doc, onSnapshot, orderBy, query, setDoc, where } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+import { getDb } from '@/lib/firebase';
 import { useAuth } from '@/context/AuthContext';
 import { STOCK_PRODUCTS } from '@/constants/stockProducts';
 import { fetchBusinessSettings } from '@/lib/businessSettings';
@@ -143,7 +143,26 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const skipNextCartSync = useRef(false);
 
   useEffect(() => {
-    AsyncStorage.getItem(CART_KEY).then((v) => { if (v) setCart(JSON.parse(v)); });
+    let isMounted = true;
+    AsyncStorage.getItem(CART_KEY)
+      .then((v) => {
+        if (isMounted && v) {
+          try {
+            setCart(JSON.parse(v));
+          } catch (err) {
+            console.warn('[cart] Failed to parse cached cart:', err);
+            // Continue with empty cart on parse error
+          }
+        }
+      })
+      .catch((err) => {
+        console.warn('[cart] Failed to load cart from AsyncStorage:', err);
+        // Continue with empty cart on storage error
+      });
+    
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   // Orders are stored in Firestore keyed by userId, and synced in real time
@@ -154,7 +173,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const q = query(
-      collection(db, ORDERS_COLLECTION),
+      collection(getDb(), ORDERS_COLLECTION),
       where('userId', '==', user.uid),
       orderBy('createdAt', 'desc')
     );
@@ -172,7 +191,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   // resolves. On first sign-in, any locally-cached cart is migrated up.
   useEffect(() => {
     if (!user) return;
-    const cartRef = doc(db, CARTS_COLLECTION, user.uid);
+    const cartRef = doc(getDb(), CARTS_COLLECTION, user.uid);
     const unsubscribe = onSnapshot(cartRef, async (snap) => {
       if (skipNextCartSync.current) {
         skipNextCartSync.current = false;
@@ -181,14 +200,19 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       if (snap.exists()) {
         const items = withLocalImages((snap.data().items as CartItem[]) ?? []);
         setCart(items);
-        AsyncStorage.setItem(CART_KEY, JSON.stringify(items));
+        AsyncStorage.setItem(CART_KEY, JSON.stringify(items))
+          .catch((err) => console.warn('[cart] Failed to cache synced cart to AsyncStorage:', err));
       } else {
         // No cloud cart yet — migrate whatever is cached locally (e.g. items
         // added before sign-in resolved) up to Firestore.
-        const local = await AsyncStorage.getItem(CART_KEY);
-        const localItems: CartItem[] = local ? JSON.parse(local) : [];
-        skipNextCartSync.current = true;
-        await setDoc(cartRef, { items: stripImagesForFirestore(localItems) });
+        try {
+          const local = await AsyncStorage.getItem(CART_KEY);
+          const localItems: CartItem[] = local ? JSON.parse(local) : [];
+          skipNextCartSync.current = true;
+          await setDoc(cartRef, { items: stripImagesForFirestore(localItems) });
+        } catch (err) {
+          console.warn('[cart] Failed to migrate local cart to Firestore:', err);
+        }
       }
     }, (err) => {
       console.warn('[cart] Failed to sync from Firestore:', err);
@@ -198,10 +222,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   const persistCart = useCallback((items: CartItem[]) => {
     setCart(items);
-    AsyncStorage.setItem(CART_KEY, JSON.stringify(items));
+    AsyncStorage.setItem(CART_KEY, JSON.stringify(items))
+      .catch((err) => console.warn('[cart] Failed to cache cart to AsyncStorage:', err));
     if (user) {
       skipNextCartSync.current = true;
-      setDoc(doc(db, CARTS_COLLECTION, user.uid), { items: stripImagesForFirestore(items) })
+      setDoc(doc(getDb(), CARTS_COLLECTION, user.uid), { items: stripImagesForFirestore(items) })
         .catch((err) => console.warn('[cart] Failed to save cart to Firestore:', err));
     }
   }, [user]);
@@ -264,6 +289,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
       createdAt: new Date().toISOString(),
       status: 'confirmed',
     };
+    
     if (user) {
       const orderData = cleanForFirestore({
         ...order,
@@ -274,9 +300,15 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         customerEmail: profile?.email,
       });
 
-      setDoc(doc(db, ORDERS_COLLECTION, order.id), orderData)
-        .catch((err) => console.warn('[orders] Failed to save order to Firestore:', err));
+      try {
+        await setDoc(doc(getDb(), ORDERS_COLLECTION, order.id), orderData);
+        console.log('[orders] Order saved successfully:', order.id);
+      } catch (err) {
+        console.error('[orders] Failed to save order to Firestore:', err);
+        throw new Error('Failed to place order. Please try again.');
+      }
     }
+    
     persistCart([]);
     return order;
   }, [cart, cartTotal, user, profile, persistCart]);

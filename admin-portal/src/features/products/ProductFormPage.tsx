@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { useForm, useFieldArray, Controller } from 'react-hook-form';
+import { useForm, useFieldArray, Controller, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   Box,
@@ -63,6 +63,10 @@ export default function ProductFormPage() {
   const { fields, append, remove } = useFieldArray({ control, name: 'sizes' });
   const { fields: colorFields, append: appendColor, remove: removeColor } = useFieldArray({ control, name: 'colors' });
 
+  // Drives conditional rendering of the custom-delivery and custom-printing fields.
+  const deliveryOption = useWatch({ control, name: 'delivery.option' });
+  const printingType = useWatch({ control, name: 'printing.type' });
+
   useEffect(() => {
     if (existing) {
       reset({
@@ -80,6 +84,19 @@ export default function ProductFormPage() {
         visible: existing.visible !== false,
         sizes: existing.sizes?.length ? existing.sizes : emptyProductForm.sizes,
         colors: existing.colors ?? [],
+        // Legacy products predate these fields. Defaulting preserves the old
+        // hardcoded customer-app behaviour ("Ships within 24 hours" + printing
+        // inferred from the product name) until an admin customises them.
+        delivery: {
+          enabled: existing.delivery?.enabled ?? true,
+          option: existing.delivery?.option ?? 'within_24_hours',
+          description: existing.delivery?.description ?? '',
+          customDuration: existing.delivery?.customDuration ?? { value: 1, unit: 'days' },
+        },
+        printing: {
+          type: existing.printing?.type ?? (/printed/i.test(existing.name) ? 'custom_printed' : 'plain_pouches'),
+          customText: existing.printing?.customText ?? '',
+        },
       });
     }
   }, [existing, reset]);
@@ -115,8 +132,29 @@ export default function ProductFormPage() {
         }
       }
 
+      // Build clean delivery/printing objects so Firestore never receives an
+      // explicit `undefined` (which setDoc/updateDoc reject) and we don't
+      // persist irrelevant fields (e.g. customDuration for a predefined option).
+      const delivery = {
+        enabled: values.delivery.enabled,
+        option: values.delivery.option,
+        ...(values.delivery.description?.trim() ? { description: values.delivery.description.trim() } : {}),
+        ...(values.delivery.option === 'custom' && values.delivery.customDuration
+          ? { customDuration: values.delivery.customDuration }
+          : {}),
+      };
+
+      const printing = {
+        type: values.printing.type,
+        ...(values.printing.type === 'other' && values.printing.customText?.trim()
+          ? { customText: values.printing.customText.trim() }
+          : {}),
+      };
+
       const payload = {
         ...values,
+        delivery,
+        printing,
         categoryId: values.categoryId || undefined,
         colors: values.colors && values.colors.length > 0 ? values.colors : undefined,
         imageUrl,
@@ -304,6 +342,166 @@ export default function ProductFormPage() {
                 )}
               />
             </Grid>
+          </Grid>
+        </Paper>
+
+        {/* Delivery Information */}
+        <Paper elevation={0} sx={{ p: 3, border: '1px solid', borderColor: 'divider', mb: 2.5 }}>
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', mb: 2 }}>
+            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              Delivery Information
+            </Typography>
+            <Controller
+              control={control}
+              name="delivery.enabled"
+              render={({ field }) => (
+                <FormControlLabel
+                  control={<Switch checked={field.value} onChange={(e) => field.onChange(e.target.checked)} />}
+                  label={field.value ? 'Enabled' : 'Disabled'}
+                />
+              )}
+            />
+          </Box>
+
+          <Grid container spacing={2}>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <Controller
+                control={control}
+                name="delivery.option"
+                render={({ field }) => (
+                  <TextField
+                    {...field}
+                    select
+                    label="Delivery Option"
+                    fullWidth
+                    error={!!errors.delivery?.option}
+                    helperText={errors.delivery?.option?.message}
+                  >
+                    <MenuItem value="within_60_minutes">Within 60 minutes</MenuItem>
+                    <MenuItem value="within_24_hours">Within 24 hours</MenuItem>
+                    <MenuItem value="within_7_days">Within 7 days</MenuItem>
+                    <MenuItem value="within_15_days">Within 15 days</MenuItem>
+                    <MenuItem value="within_20_days">Within 20 days</MenuItem>
+                    <MenuItem value="custom">Custom</MenuItem>
+                  </TextField>
+                )}
+              />
+            </Grid>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <Controller
+                control={control}
+                name="delivery.description"
+                render={({ field }) => (
+                  <TextField
+                    {...field}
+                    label="Delivery Description"
+                    fullWidth
+                    multiline
+                    minRows={2}
+                    placeholder="Customer-facing delivery message (used for Custom)"
+                    error={!!errors.delivery?.description}
+                    helperText={
+                      errors.delivery?.description?.message ||
+                      'Shown to customers. For “Custom” it overrides the auto message.'
+                    }
+                  />
+                )}
+              />
+            </Grid>
+
+            {deliveryOption === 'custom' && (
+              <>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <Controller
+                    control={control}
+                    name="delivery.customDuration.value"
+                    render={({ field }) => (
+                      <TextField
+                        label="Custom Delivery Duration"
+                        type="number"
+                        fullWidth
+                        value={field.value ?? ''}
+                        onChange={(e) => field.onChange(Number(e.target.value))}
+                        slotProps={{ htmlInput: { min: 1, inputMode: 'numeric' } }}
+                        error={!!errors.delivery?.customDuration?.value}
+                        helperText={
+                          errors.delivery?.customDuration?.message ||
+                          errors.delivery?.customDuration?.value?.message
+                        }
+                      />
+                    )}
+                  />
+                </Grid>
+                <Grid size={{ xs: 12, sm: 6 }}>
+                  <Controller
+                    control={control}
+                    name="delivery.customDuration.unit"
+                    render={({ field }) => (
+                      <TextField
+                        {...field}
+                        select
+                        label="Duration Unit"
+                        fullWidth
+                        error={!!errors.delivery?.customDuration?.unit}
+                        helperText={errors.delivery?.customDuration?.unit?.message}
+                      >
+                        <MenuItem value="minutes">Minutes</MenuItem>
+                        <MenuItem value="hours">Hours</MenuItem>
+                        <MenuItem value="days">Days</MenuItem>
+                      </TextField>
+                    )}
+                  />
+                </Grid>
+              </>
+            )}
+          </Grid>
+
+          <Divider sx={{ my: 2.5 }} />
+
+          {/* Printing Type / Product Description */}
+          <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1.5 }}>
+            Printing Type / Product Description
+          </Typography>
+          <Grid container spacing={2}>
+            <Grid size={{ xs: 12, sm: 6 }}>
+              <Controller
+                control={control}
+                name="printing.type"
+                render={({ field }) => (
+                  <TextField
+                    {...field}
+                    select
+                    label="Printing Type"
+                    fullWidth
+                    error={!!errors.printing?.type}
+                    helperText={errors.printing?.type?.message}
+                  >
+                    <MenuItem value="plain_pouches">Plain pouches without custom printing</MenuItem>
+                    <MenuItem value="custom_printed">Custom-printed stand-up pouches</MenuItem>
+                    <MenuItem value="other">Other</MenuItem>
+                  </TextField>
+                )}
+              />
+            </Grid>
+            {printingType === 'other' && (
+              <Grid size={{ xs: 12, sm: 6 }}>
+                <Controller
+                  control={control}
+                  name="printing.customText"
+                  render={({ field }) => (
+                    <TextField
+                      {...field}
+                      label="Custom Description"
+                      fullWidth
+                      multiline
+                      minRows={2}
+                      error={!!errors.printing?.customText}
+                      helperText={errors.printing?.customText?.message}
+                    />
+                  )}
+                />
+              </Grid>
+            )}
           </Grid>
         </Paper>
 

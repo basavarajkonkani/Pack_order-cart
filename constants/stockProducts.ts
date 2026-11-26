@@ -13,6 +13,46 @@ export interface ProductColor {
   available: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Per-product delivery + printing configuration. Written by the Admin Portal
+// onto the same product doc; read here to render the "Delivery Information"
+// section. Both are optional so legacy product docs keep working — see the
+// fallback helpers in lib/products.ts.
+// ---------------------------------------------------------------------------
+
+export type DeliveryDurationUnit = 'minutes' | 'hours' | 'days';
+
+export type DeliveryOption =
+  | 'within_60_minutes'
+  | 'within_24_hours'
+  | 'within_7_days'
+  | 'within_15_days'
+  | 'within_20_days'
+  | 'custom';
+
+export interface CustomDeliveryDuration {
+  value: number;
+  unit: DeliveryDurationUnit;
+}
+
+export interface DeliveryInformation {
+  /** Master toggle. When false the Buyer App hides the delivery line entirely. */
+  enabled: boolean;
+  option: DeliveryOption;
+  /** Customer-facing delivery message, used especially for the "custom" option. */
+  description?: string;
+  /** Present only when option === 'custom'. */
+  customDuration?: CustomDeliveryDuration;
+}
+
+export type PrintingType = 'plain_pouches' | 'custom_printed' | 'other';
+
+export interface PrintingDescription {
+  type: PrintingType;
+  /** Custom description shown when type === 'other'. */
+  customText?: string;
+}
+
 export interface StockProduct {
   id: string;
   name: string;
@@ -28,6 +68,10 @@ export interface StockProduct {
   sizes: StockSize[];
   sortOrder?: number; // Optional field for controlling display order
   colors?: ProductColor[]; // Optional color variants
+  /** Admin-configured delivery information shown in the Buyer App. */
+  delivery?: DeliveryInformation;
+  /** Admin-configured printing/product description shown in the Buyer App. */
+  printing?: PrintingDescription;
 }
 
 // Standard 4-size ladder shared by most stand up pouches, scaled per base price.

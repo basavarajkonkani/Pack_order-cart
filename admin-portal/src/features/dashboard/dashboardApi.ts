@@ -42,8 +42,15 @@ export async function fetchDashboardStats(): Promise<DashboardStats> {
     dayMap.set(key, 0);
   }
   for (const o of orders) {
-    const key = new Date(o.createdAt).toISOString().slice(0, 10);
-    if (dayMap.has(key)) dayMap.set(key, (dayMap.get(key) ?? 0) + (o.total ?? 0));
+    let key: string;
+    const ca = o.createdAt as unknown;
+    if (ca && typeof ca === 'object' && 'toDate' in ca) {
+      key = (ca as { toDate: () => Date }).toDate().toISOString().slice(0, 10);
+    } else {
+      const d = new Date(ca as string);
+      key = isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+    }
+    if (key && dayMap.has(key)) dayMap.set(key, (dayMap.get(key) ?? 0) + (o.total ?? 0));
   }
   for (const [date, rev] of dayMap.entries()) {
     days.push({ date: date.slice(5), revenue: rev });

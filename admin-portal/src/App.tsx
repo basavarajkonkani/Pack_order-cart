@@ -1,5 +1,8 @@
 import { Routes, Route } from 'react-router-dom';
 import LoginPage from '@/features/auth/LoginPage';
+import ForgotPasswordEmailPage from '@/features/auth/ForgotPasswordEmailPage';
+// Fallback phone OTP recovery route (kept for emergency use if email delivery fails)
+// import ForgotPasswordPhoneOtpPage from '@/features/auth/ForgotPasswordPhoneOtpPage';
 import ProtectedRoute from '@/features/auth/ProtectedRoute';
 import AppLayout from '@/app/AppLayout';
 import DashboardPage from '@/features/dashboard/DashboardPage';
@@ -20,6 +23,10 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route path="/forgot-password" element={<ForgotPasswordEmailPage />} />
+      {/* Fallback phone OTP recovery route (uncomment if email delivery fails)
+      <Route path="/forgot-password-otp" element={<ForgotPasswordPhoneOtpPage />} />
+      */}
 
       <Route element={<ProtectedRoute />}>
         <Route element={<AppLayout />}>
